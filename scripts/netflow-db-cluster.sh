@@ -37,8 +37,8 @@ Options (defaults may also come from the environment):
   --netflow-db PATH    Local netflow-db used for merge and verify
                        [NETFLOW_DB_BIN, default: <remote-dir>/bin/netflow-db on this machine].
 
-Every shard uses identical flags, an explicit end date, and the same nfdump path, so every shard
-records the same product identity. Remote shard databases stay on host-local disk under
+Every shard uses identical flags, an explicit end date, and the same nfdump content, so every
+shard records the same product identity. Remote shard databases stay on host-local disk under
 <remote-dir>/work, named by dataset and day range. Rerun the same command to resume: running
 shards are reattached, completed days are skipped, every shard is copied back again, and a
 partial merge left by an earlier failed run is deleted first. A rerun with a different layout is
@@ -90,7 +90,7 @@ for required in hosts dataset start_date end_date output; do
 done
 remote_dir="${remote_dir:-$HOME/atlantis-cluster}"
 if [[ "$remote_dir" != /* ]]; then
-  echo "--remote-dir must be absolute so every host records the same nfdump path" >&2
+  echo "--remote-dir must be absolute" >&2
   exit 2
 fi
 local_bin="${local_bin:-$remote_dir/bin/netflow-db}"

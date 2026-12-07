@@ -332,14 +332,12 @@ pub fn nfcapd_decoder_fingerprint() -> Result<String, ProvenanceError> {
 /// describes the stream decoder in this crate; the executable fingerprint binds that contract to
 /// the exact nfdump implementation that produced the stream.
 pub fn nfcapd_decoder_fingerprint_for_executable(
-    executable_locator: &str,
     executable_content_fingerprint: &str,
 ) -> Result<String, ProvenanceError> {
     fingerprint(&json!({
-        "version": 1,
+        "version": 2,
         "contract_id": nfcapd_decoder_fingerprint()?,
         "executable": {
-            "locator": executable_locator,
             "content_fingerprint": executable_content_fingerprint,
         },
     }))
@@ -359,8 +357,7 @@ impl ExecutableRevision {
         let path = path.as_ref();
         let locator = path.to_string_lossy().into_owned();
         let (content_fingerprint, snapshot) = capture_file_revision(path)?;
-        let decoder_fingerprint =
-            nfcapd_decoder_fingerprint_for_executable(&locator, &content_fingerprint)?;
+        let decoder_fingerprint = nfcapd_decoder_fingerprint_for_executable(&content_fingerprint)?;
         Ok(Self {
             locator,
             content_fingerprint,
@@ -500,6 +497,28 @@ mod tests {
                 .fingerprint,
             revision.fingerprint
         );
+    }
+
+    #[test]
+    fn executable_decoder_identity_depends_on_content_not_path() {
+        let directory = tempdir().unwrap();
+        let first = directory.path().join("a/nfdump");
+        let copy = directory.path().join("b/nfdump");
+        let other = directory.path().join("c/nfdump");
+        for path in [&first, &copy, &other] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        fs::write(&first, b"binary").unwrap();
+        fs::write(&copy, b"binary").unwrap();
+        fs::write(&other, b"rebuilt").unwrap();
+
+        let first = ExecutableRevision::capture(&first).unwrap();
+        let copy = ExecutableRevision::capture(&copy).unwrap();
+        let other = ExecutableRevision::capture(&other).unwrap();
+
+        assert_ne!(first.locator, copy.locator);
+        assert_eq!(first.decoder_fingerprint, copy.decoder_fingerprint);
+        assert_ne!(first.decoder_fingerprint, other.decoder_fingerprint);
     }
 
     #[test]

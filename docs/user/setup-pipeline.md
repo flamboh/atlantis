@@ -152,7 +152,7 @@ Run from the machine that should hold the result:
 ```
 
 - `host:2` runs two shards on that host at once.
-- The `--deploy-*` options copy the binary, nfdump, and registry to `$HOME/atlantis-cluster` on every host. Change it with `--remote-dir`. It must be the same path on every host.
+- The `--deploy-*` options copy the binary, nfdump, and registry to `$HOME/atlantis-cluster` on every host. Change it with `--remote-dir`. Every host must run the same nfdump build, so deploy it with `--deploy-nfdump`.
 - Pipeline flags after `--` apply to every shard.
 - Success ends with the `verify` output for the merged database.
 
