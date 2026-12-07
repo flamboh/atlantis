@@ -1080,9 +1080,13 @@ fn execute_many(plan: CompatiblePlan) -> Result<PipelineReport, PipelineError> {
     for output in &mut outputs {
         infer_default_start_dates(&output.connection, &output.pipeline)?;
         populate_coverage_summary(&output.connection, &mut output.report)?;
+        // Finalize every coordinated product before a strict coverage error from one output can
+        // stop publication maintenance for the outputs that follow it.
         if let Err(error) = optimize_all_query_planner_statistics(&output.connection) {
             tracing::warn!(%error, "could not refresh SQLite planner statistics");
         }
+    }
+    for output in &mut outputs {
         if output.pipeline.require_complete {
             let incomplete = count_incomplete_coverage_for_layout(
                 &output.connection,
@@ -3761,6 +3765,65 @@ mod tests {
 
         assert!(resolved.selection.selects_daily_active_sources());
         assert_eq!(resolved.database_path, database);
+    }
+
+    #[test]
+    fn coordinated_strict_coverage_failure_optimizes_every_output() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().join("captures");
+        write_nfcapd_day(&root, "edge", "2025-06-01");
+        fs::remove_file(root.join("edge/2025/06/01/nfcapd.202506010000")).unwrap();
+        let executable = temporary.path().join("fake-nfdump");
+        write_fake_nfdump(&executable, &temporary.path().join("invocations"));
+        let registry = temporary.path().join("datasets.json");
+        let first_db = temporary.path().join("first.sqlite");
+        let second_db = temporary.path().join("second.sqlite");
+        fs::write(
+            &registry,
+            serde_json::to_vec(&json!([
+                {
+                    "dataset_id": "first",
+                    "root_path": root,
+                    "db_path": first_db,
+                    "source_ids": ["edge"],
+                    "selection": {
+                        "kind": "daily_active_sources",
+                        "ip_prefix": "192.0.0.0/16"
+                    }
+                },
+                {
+                    "dataset_id": "second",
+                    "root_path": root,
+                    "db_path": second_db,
+                    "source_ids": ["edge"],
+                    "selection": {
+                        "kind": "daily_active_sources",
+                        "ip_prefix": "198.51.0.0/16"
+                    }
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut request = coordinated_request(registry, &executable, "2025-06-01", "2025-06-01");
+        request.require_complete = true;
+
+        let error = run_many(request, vec!["first".into(), "second".into()]).unwrap_err();
+        assert!(matches!(error, PipelineError::IncompleteCoverage(_)));
+
+        for database in [&first_db, &second_db] {
+            let stats = Connection::open(database)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM sqlite_stat1", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert!(
+                stats > 0,
+                "{} has no planner statistics",
+                database.display()
+            );
+        }
     }
 
     #[test]

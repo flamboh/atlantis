@@ -6,11 +6,11 @@
 	import { resolve } from '$app/paths';
 	import { Chart } from './chart-registry';
 	import { buildCoveragePointStyle } from './coverage-line-style';
+	import { formatMetricValue, getMetricFamily, getTooltipTotalLines } from './tooltip-totals';
 	import { crosshairStore } from '$lib/stores/crosshair';
 	import { rangeSelection } from '$lib/stores/rangeSelection.svelte';
 	import { theme } from '$lib/stores/theme.svelte';
 	import { cancelDrawFrame, requestDrawFrame } from '$lib/utils/animation-frame';
-	import { SvelteSet } from 'svelte/reactivity';
 	import { NETFLOW_DATA_OPTION_FIELDS } from '$lib/components/netflow/constants';
 	import {
 		formatLabels,
@@ -71,8 +71,6 @@
 	let mirroredRange = $derived(rangeSelection.selection);
 	let rangeMoveFrame: number | null = null;
 	let pendingRangeMoveEvent: MouseEvent | null = null;
-
-	type MetricFamily = 'flows' | 'packets' | 'bytes';
 
 	function publishRangeSelection(startIndex: number, endIndex: number) {
 		const labels = getSelectionLabels(chart, startIndex, endIndex);
@@ -251,64 +249,6 @@
 			};
 		}
 		return null;
-	}
-
-	function getMetricFamily(label: string): MetricFamily | null {
-		const normalized = label.toLowerCase();
-		if (normalized.includes('flow')) return 'flows';
-		if (normalized.includes('packet')) return 'packets';
-		if (normalized.includes('byte')) return 'bytes';
-		return null;
-	}
-
-	function formatMetricValue(value: number, family: MetricFamily): string {
-		if (family === 'bytes') {
-			if (value >= 1024 ** 5) return `${(value / 1024 ** 5).toFixed(1)} PB`;
-			if (value >= 1024 ** 4) return `${(value / 1024 ** 4).toFixed(1)} TB`;
-			if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
-			if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
-			if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
-			return `${value.toLocaleString()} bytes`;
-		}
-
-		return value.toLocaleString();
-	}
-
-	function getTooltipTotalLines(items: TooltipItem<'line'>[]): string[] {
-		const dataIndex = items[0]?.dataIndex;
-		if (dataIndex == null) {
-			return [];
-		}
-
-		const bucket = results[dataIndex];
-		if (!bucket) {
-			return [];
-		}
-		const payload = bucket.data;
-		if (!payload) {
-			return [];
-		}
-
-		const visibleFamilies = new SvelteSet<MetricFamily>();
-		for (const item of items) {
-			const family = getMetricFamily(item.dataset.label ?? '');
-			if (family) {
-				visibleFamilies.add(family);
-			}
-		}
-
-		const lines: string[] = [];
-		if (visibleFamilies.has('flows')) {
-			lines.push(`Total Flows: ${formatMetricValue(payload.flows, 'flows')}`);
-		}
-		if (visibleFamilies.has('packets')) {
-			lines.push(`Total Packets: ${formatMetricValue(payload.packets, 'packets')}`);
-		}
-		if (visibleFamilies.has('bytes')) {
-			lines.push(`Total Bytes: ${formatMetricValue(payload.bytes, 'bytes')}`);
-		}
-
-		return lines;
 	}
 
 	function handleChartClick(
