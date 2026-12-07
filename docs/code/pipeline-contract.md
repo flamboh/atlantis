@@ -271,7 +271,7 @@ local-day ranges into a new product and refuses before it writes anything unless
 
 - every shard has the same SQLite schema (the `datasets` table is compared by its columns, so a
   table upgraded in place matches a fresh one), the table contract this build writes, the same product
-  identity (schema, selection, and result configuration, including the nfdump path and digest),
+  identity (schema, selection, and result configuration, including the nfdump content digest),
   the same nfcapd source layout, and the same dataset metadata;
 - every shard has identical `maad_q_grid` rows, including none at all when MAAD is disabled. The
   merge keeps the first shard's copy of this and the other shared tables;
@@ -312,8 +312,8 @@ a partial merge.
 ### Cluster launcher
 
 `scripts/netflow-db-cluster.sh` drives a sharded build over plain SSH (`BatchMode`); every host uses
-the same `--remote-dir` path, so the deployed nfdump path, and with it the product identity, is
-identical on all shards. It splits the inclusive range into `min(days, slots)` contiguous shards
+the same `--remote-dir` path. Every shard must run the same nfdump content, because the content
+digest, not the install path, is part of the product identity. It splits the inclusive range into `min(days, slots)` contiguous shards
 that differ by at most one day and assigns them to slots round-robin across hosts. Each shard runs
 as a detached remote job named by dataset and day range, with its log and exit status in
 `<remote-dir>/work`. The launcher records the host and range layout in `<work-dir>/layout` and
@@ -330,10 +330,12 @@ The fork's stdout is the private `atlantis-flow-stream-v1` binary contract. The 
 
 The pipeline stops when the fork executable is absent or incompatible.
 
-Request resolution stores the executable's canonical path, one SHA-256 content identity, and a
-cheap device/inode/size/timestamp snapshot. The binary identity is part of the product config and
-the native input decoder fingerprint, so replacing the executable requires a fresh product and
-cannot mix revisions in a resumed database. The snapshot is rechecked around activity and decode
+Request resolution resolves the executable's canonical path and captures one SHA-256 content
+identity and a cheap device/inode/size/timestamp snapshot. The content identity is part of the
+product config and the native input decoder fingerprint, so replacing the executable requires a
+fresh product and cannot mix revisions in a resumed database. The path is not part of either, so
+the same binary at another path (another host, another install directory) resumes or merges into
+the same product. The snapshot is rechecked around activity and decode
 scans and immediately before native publication commits; a change rolls that transaction back.
 
 Before creating an output directory, lock, or database, the pipeline runs one bounded probe against

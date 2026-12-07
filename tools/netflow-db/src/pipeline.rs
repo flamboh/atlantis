@@ -523,8 +523,7 @@ fn validate_compatible_pipelines(
         }
         let same_executable_revision = match (&first.nfdump_revision, &pipeline.nfdump_revision) {
             (Some(left), Some(right)) => {
-                left.locator == right.locator
-                    && left.content_fingerprint == right.content_fingerprint
+                left.content_fingerprint == right.content_fingerprint
                     && left.decoder_fingerprint == right.decoder_fingerprint
             }
             (None, None) => true,
@@ -1517,7 +1516,6 @@ fn bind_identity(
     let schema = crate::storage::product_schema();
     let nfdump_executable = pipeline.nfdump_revision.as_ref().map(|revision| {
         json!({
-            "locator": revision.locator,
             "content_fingerprint": revision.content_fingerprint,
         })
     });
@@ -1532,7 +1530,7 @@ fn bind_identity(
         maad["internal_side"] = json!(false);
     }
     let result_config = json!({
-        "version": 7,
+        "version": 8,
         "timezone": pipeline.timezone,
         "locality": pipeline
             .selection
@@ -3971,6 +3969,105 @@ mod tests {
                 .contains("overlaps the nfcapd capture tree")
         );
         assert!(!database.exists());
+    }
+
+    #[test]
+    fn product_identity_follows_nfdump_content_not_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().join("captures");
+        write_nfcapd_day(&root, "edge", "2025-06-01");
+        write_nfcapd_day(&root, "edge", "2025-06-02");
+        let original = temporary.path().join("host-a/fake-nfdump");
+        fs::create_dir_all(original.parent().unwrap()).unwrap();
+        write_fake_nfdump(&original, &temporary.path().join("invocations"));
+        let relocated = temporary.path().join("host-b/bin/nfdump");
+        fs::create_dir_all(relocated.parent().unwrap()).unwrap();
+        fs::copy(&original, &relocated).unwrap();
+        let rebuilt = temporary.path().join("host-c/nfdump");
+        fs::create_dir_all(rebuilt.parent().unwrap()).unwrap();
+        let mut rebuilt_content = fs::read(&original).unwrap();
+        rebuilt_content.extend_from_slice(b"exit 0\n");
+        fs::write(&rebuilt, rebuilt_content).unwrap();
+        fs::set_permissions(&rebuilt, fs::Permissions::from_mode(0o755)).unwrap();
+        let database = temporary.path().join("product.sqlite");
+        let config = temporary.path().join("pipeline.json");
+        let run_with = |executable: &Path, end_date: &str| {
+            fs::write(
+                &config,
+                serde_json::to_vec(&json!({
+                    "database_path": database,
+                    "timezone": DEFAULT_TIMEZONE,
+                    "nfdump": executable,
+                    "inputs": [{
+                        "input_kind": "nfcapd_tree",
+                        "root_path": root,
+                        "source_ids": ["edge"],
+                        "start_date": "2025-06-01",
+                        "end_date": end_date
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            run(PipelineRequest::config(&config))
+        };
+        let product = || {
+            Connection::open(&database)
+                .unwrap()
+                .query_row(
+                    "SELECT config_json, product_fingerprint FROM pipeline_product",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        };
+        let decoder_fingerprints = || {
+            Connection::open(&database)
+                .unwrap()
+                .prepare(
+                    "SELECT DISTINCT decoder_fingerprint FROM processed_inputs
+                     WHERE input_locator NOT LIKE 'gap://%'",
+                )
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+
+        assert!(
+            run_with(&original, "2025-06-01")
+                .unwrap()
+                .five_minute_buckets
+                > 0
+        );
+        let bound = product();
+        assert!(!bound.0.contains("host-a"), "{}", bound.0);
+        assert_eq!(decoder_fingerprints().len(), 1);
+
+        assert!(
+            run_with(&relocated, "2025-06-02")
+                .unwrap()
+                .five_minute_buckets
+                > 0
+        );
+        assert_eq!(product(), bound);
+        assert_eq!(
+            Connection::open(&database)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM daily_product_completion", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            2,
+        );
+        assert_eq!(decoder_fingerprints().len(), 1);
+
+        let error = run_with(&rebuilt, "2025-06-02").unwrap_err().to_string();
+        assert!(error.contains("identity mismatch"), "{error}");
+        assert_eq!(product(), bound);
     }
 
     #[test]
