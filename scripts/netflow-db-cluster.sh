@@ -176,6 +176,12 @@ for index in "${!outputs[@]}"; do
       echo "output $output must not be inside the work dir $work_dir" >&2
       exit 2
     fi
+    for sidecar in -journal -wal -shm; do
+      if [[ -e "$output$sidecar" ]]; then
+        echo "found $output$sidecar without its database; SQLite would apply it to the new product: move it away, then rerun" >&2
+        exit 1
+      fi
+    done
     shopt -s nullglob
     prefix="$(dirname "$output")/.$(basename "$output")."
     leftovers=("$prefix"??????.publish.tmp "$prefix"??????.copying)
@@ -274,9 +280,15 @@ if [[ -f "$work_dir/layout" ]]; then
     exit 1
   fi
 else
-  if ((coordinated)) && [[ -n "$(find "$work_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-    echo "$work_dir has no layout but is not empty; use an empty work dir" >&2
-    exit 1
+  if ((coordinated)); then
+    if ! entries="$(find "$work_dir" -mindepth 1 -maxdepth 1 -print -quit)"; then
+      echo "cannot list $work_dir; use an empty, readable work dir" >&2
+      exit 1
+    fi
+    if [[ -n "$entries" ]]; then
+      echo "$work_dir has no layout but is not empty; use an empty work dir" >&2
+      exit 1
+    fi
   fi
   printf '%s\n' "$layout" >"$work_dir/layout"
 fi

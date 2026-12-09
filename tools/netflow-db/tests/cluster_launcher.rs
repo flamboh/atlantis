@@ -496,6 +496,15 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
         fs::remove_file(&leftover).unwrap();
     }
 
+    for sidecar in ["-journal", "-wal", "-shm"] {
+        let orphan = cluster.path(&format!("first/netflow.sqlite{sidecar}"));
+        fs::create_dir_all(cluster.path("first")).unwrap();
+        fs::write(&orphan, "orphan").unwrap();
+        refuse(&args, "without its database");
+        assert_eq!(fs::read_to_string(&orphan).unwrap(), "orphan");
+        fs::remove_file(&orphan).unwrap();
+    }
+
     let mut inside_work_dir = args.clone();
     inside_work_dir[13] = cluster.path("work/second.sqlite").display().to_string();
     refuse(&inside_work_dir, "must not be inside the work dir");
@@ -640,6 +649,20 @@ fn coordinated_first_run_keeps_files_it_did_not_create() {
         assert!(!cluster.path("netflow-db.log").exists());
         fs::remove_file(&foreign).unwrap();
     }
+
+    let shard = cluster.path(&format!("work/{FIRST}.2025-06-01_2025-06-01.sqlite"));
+    fs::write(&shard, "foreign").unwrap();
+    fs::set_permissions(cluster.path("work"), fs::Permissions::from_mode(0o300)).unwrap();
+    let refused = cluster.launch(&as_strs(&args), &[]);
+    fs::set_permissions(cluster.path("work"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("cannot list"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(fs::read_to_string(&shard).unwrap(), "foreign");
+    assert!(!cluster.path("work/layout").exists());
 }
 
 #[test]
