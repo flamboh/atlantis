@@ -78,6 +78,9 @@ struct PipelineArgs {
     end_time: Option<String>,
     #[arg(long)]
     database_path: Option<PathBuf>,
+    /// With repeated --dataset, write each product to DIR/<dataset_id>.sqlite instead of its registry db_path.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["database_path", "config"])]
+    database_dir: Option<PathBuf>,
     #[arg(long)]
     datasets: Option<PathBuf>,
     #[arg(long)]
@@ -391,6 +394,7 @@ fn run_pipeline(args: PipelineArgs) -> Result<()> {
         start_time: args.start_time,
         end_time: args.end_time,
         database_path: args.database_path,
+        database_dir: args.database_dir,
         selection,
         nfdump: args.nfdump,
         force: args.force,

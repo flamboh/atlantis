@@ -156,11 +156,30 @@ Run from the machine that should hold the result:
 - Pipeline flags after `--` apply to every shard.
 - Success ends with the `verify` output for the merged database.
 
+To build coordinated subsets (see above) in one pass, repeat `--dataset` and give one `--output` per dataset, in the same order:
+
+```bash
+./scripts/netflow-db-cluster.sh \
+  --hosts host-a:2,host-b,host-c \
+  --dataset dataset-a --output data/dataset-a/netflow.sqlite \
+  --dataset dataset-b --output data/dataset-b/netflow.sqlite \
+  --start-date <YYYY-MM-DD> \
+  --end-date <YYYY-MM-DD>
+```
+
+- Each shard runs one pipeline process that builds every subset, so `host:2` still means at most two pipelines on that host.
+- The hosts need a `netflow-db` with `pipeline --database-dir`. Deploy one with `--deploy-bin`.
+- No subset is merged until every shard succeeds, and the outputs appear only after every subset passes `verify`.
+- Local disk must hold every subset at once, plus one shard.
+- On the first run, the work dir (default `<first output>.shards`) must be empty or missing.
+- Dataset IDs may only use letters, digits, `_`, `.` and `-`.
+
 If a shard fails, the merge fails, or you press Ctrl-C, run the same command again. It resumes where it stopped, and shards on the hosts keep running after Ctrl-C.
 
 Common problems:
 
-- A rerun with different `--hosts`, dates, or dataset is refused. Delete `<output>.shards/layout` to start over.
+- A rerun with different `--hosts`, dates, datasets, or dataset order is refused. To resume, rerun with the original arguments. To start over, pass a new, empty `--work-dir`.
+- `found ... from an interrupted publish`: an earlier run verified the subsets but could not put them all in place. For each output of this run, delete its `.<output>.XXXXXX.publish.tmp` and `.<output>.XXXXXX.copying` files, and the output itself if that run already published it (its log lists them). Then run the command again. It rebuilds the subsets from the remote shards without decoding again.
 - Do not redeploy nfdump while shards are running. The shards stop, and a different nfdump build is incompatible with the finished shards.
 
 When you are finished, delete `work/` under the remote directory on each host.

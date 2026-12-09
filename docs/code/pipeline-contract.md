@@ -189,7 +189,9 @@ supplies its own root and source configuration. Entries do not point to a parent
 Multi mode supports only `daily_active_sources`. The selected entries must resolve to the same
 nfcapd root and logical source layout, and one whole local-day window. The command rejects `--config`,
 `--database-path`, partial time bounds, and ambiguous selection overrides. It takes each output path
-from the corresponding registry entry.
+from the corresponding registry entry, or writes `<DIR>/<dataset_id>.sqlite` for every entry when
+`--database-dir DIR` is given. The output path is not part of the product identity, so both forms
+build the same product. A single-dataset run rejects `--database-dir`.
 
 The run coordinates one daily eligibility scan and one publication scan across the subsets. These
 remain two physical phases because qualification needs the complete local day before any bucket can
@@ -321,6 +323,27 @@ refuses a rerun with a different layout. A rerun reattaches running shards, lets
 resume as no-ops, copies every shard back as a consistent SQLite snapshot, deletes any partial
 merge from an earlier run, merges with `--consume` unless `--keep-shards` is set, and runs
 `verify`. The remote shard databases remain the source of truth until the user deletes them.
+
+Repeated `--dataset` (with one `--output` each, in the same order) turns on coordinated mode. Each
+shard is still one remote process: `pipeline --dataset A --dataset B ... --database-dir
+<remote-dir>/work/<A>+<B>.<first>_<last>`, followed by one snapshot per product in the sibling
+directory `<A>+<B>.<first>_<last>.snapshots`, so a snapshot name can never match another product.
+The shard's log, pid and status files use the same `<A>+<B>.<first>_<last>` name, so a failed
+pipeline fails the whole shard. Local copies are named `<dataset>.<first>_<last>.sqlite`. After
+every shard succeeds, each product is merged into `<work-dir>/<dataset>.merged.sqlite` and verified
+with the same flags a single-dataset run uses; only after all products verify are they moved to
+their outputs. Each is first copied beside its output under a unique `.<output>.<random>.copying`
+name, then hard-linked to `.<output>.<random>.publish.tmp` once the copy is complete, so a
+`.publish.tmp` always holds a whole verified product. Then each is hard-linked to its output with
+`ln -T`, which never replaces an existing file. If a link fails, the launcher stops, lists the
+outputs already published, and keeps every `.publish.tmp`; it never deletes a file it did not just
+create. A later run refuses to start while any of these leftovers exist; the operator deletes them (only
+those named after this run's outputs) and any output that run already published, and the rerun rebuilds from the remote shards. A rerun with the recorded layout deletes unfinished merges in the work dir; a first run needs an empty,
+readable work dir; a leftover `-journal`, `-wal` or `-shm` beside a missing output is refused, so
+SQLite never applies it to the new product; and outputs may not be inside the work dir. Outputs that are each other's
+SQLite `-journal`, `-wal` or `-shm` paths, or that match another output's staging names, are
+refused. The layout file lists each dataset on its own `dataset` line, so a single-dataset layout
+is unchanged and a rerun with a different dataset set or order is refused.
 
 ## Native decoder contract
 
