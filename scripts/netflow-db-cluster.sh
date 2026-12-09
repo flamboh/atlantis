@@ -276,7 +276,11 @@ layout="$(
 if [[ -f "$work_dir/layout" ]]; then
   if [[ "$(cat "$work_dir/layout")" != "$layout" ]]; then
     echo "$work_dir/layout records a different shard layout; rerun with the same --hosts, dates," >&2
-    echo "dataset and flags, or delete that file to start over" >&2
+    if ((coordinated)); then
+      echo "datasets and flags to resume, or pass a new, empty --work-dir to start over" >&2
+    else
+      echo "dataset and flags, or delete that file to start over" >&2
+    fi
     exit 1
   fi
 else

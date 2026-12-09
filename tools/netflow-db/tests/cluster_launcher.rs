@@ -431,6 +431,7 @@ fn coordinated_failure_merges_nothing_and_rerun_resumes() {
     reordered.swap(11, 13);
     let refused = cluster.launch(&as_strs(&reordered), &[]);
     assert!(stderr(&refused).contains("records a different shard layout"));
+    assert!(stderr(&refused).contains("new, empty --work-dir"));
 
     let stale = cluster.path(&format!("work/.{FIRST}.merged.sqlite.abc.merge.tmp"));
     fs::write(&stale, "partial").unwrap();
