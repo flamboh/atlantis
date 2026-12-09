@@ -274,13 +274,9 @@ if [[ -f "$work_dir/layout" ]]; then
     exit 1
   fi
 else
-  if ((coordinated)); then
-    for dataset in "${safe_datasets[@]}"; do
-      if [[ -e "$work_dir/$dataset.merged.sqlite" ]]; then
-        echo "$work_dir/$dataset.merged.sqlite exists but $work_dir has no layout; use an empty work dir" >&2
-        exit 1
-      fi
-    done
+  if ((coordinated)) && [[ -n "$(find "$work_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "$work_dir has no layout but is not empty; use an empty work dir" >&2
+    exit 1
   fi
   printf '%s\n' "$layout" >"$work_dir/layout"
 fi

@@ -619,20 +619,27 @@ fn single_dataset_ids_are_not_length_limited() {
 fn coordinated_first_run_keeps_files_it_did_not_create() {
     let cluster = Cluster::new();
     let args = coordinated_args(&cluster, "nodeA");
-    let foreign = cluster.path(&format!("work/{FIRST}.merged.sqlite"));
     fs::create_dir_all(cluster.path("work")).unwrap();
-    fs::write(&foreign, "foreign").unwrap();
-    let refused = cluster.launch(&as_strs(&args), &[]);
+    for foreign in [
+        format!("work/{FIRST}.merged.sqlite"),
+        format!("work/.{FIRST}.merged.sqlite.Abc123.merge.tmp"),
+        format!("work/{FIRST}.2025-06-01_2025-06-01.sqlite"),
+    ] {
+        let foreign = cluster.path(&foreign);
+        fs::write(&foreign, "foreign").unwrap();
+        let refused = cluster.launch(&as_strs(&args), &[]);
 
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("has no layout"),
-        "{}",
-        stderr(&refused)
-    );
-    assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign");
-    assert!(!cluster.path("work/layout").exists());
-    assert!(!cluster.path("netflow-db.log").exists());
+        assert!(!refused.status.success());
+        assert!(
+            stderr(&refused).contains("is not empty"),
+            "{}",
+            stderr(&refused)
+        );
+        assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign");
+        assert!(!cluster.path("work/layout").exists());
+        assert!(!cluster.path("netflow-db.log").exists());
+        fs::remove_file(&foreign).unwrap();
+    }
 }
 
 #[test]
