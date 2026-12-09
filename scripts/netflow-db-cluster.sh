@@ -165,19 +165,24 @@ for index in "${!datasets[@]}"; do
   done
 done
 work_dir="$(realpath -m "${work_dir:-${outputs[0]}.shards}")"
-for output in "${outputs[@]}"; do
+for index in "${!outputs[@]}"; do
+  output="${outputs[$index]}"
   if [[ -e "$output" ]]; then
     echo "output already exists: $output" >&2
     exit 1
   fi
   if ((coordinated)); then
+    if [[ "$output" == "$work_dir"/* ]]; then
+      echo "output $output must not be inside the work dir $work_dir" >&2
+      exit 2
+    fi
     shopt -s nullglob
     prefix="$(dirname "$output")/.$(basename "$output")."
-    leftovers=("$prefix"*.publish.tmp "$prefix"*.copying)
+    leftovers=("$prefix"??????.publish.tmp "$prefix"??????.copying)
     shopt -u nullglob
     for leftover in "${leftovers[@]}"; do
       if [[ "$leftover" == *.publish.tmp ]]; then
-        echo "found $leftover from an interrupted publish; it holds a verified product: move it to $output by hand or delete it, then rerun" >&2
+        echo "found $leftover from an interrupted publish; it should hold a verified ${datasets[$index]} product: check it with \`netflow-db verify $leftover --dataset-id ${datasets[$index]}\`, then move it to $output or delete it, and rerun" >&2
       else
         echo "found $leftover from an interrupted publish; it is an incomplete copy: delete it, then rerun" >&2
       fi
@@ -269,6 +274,14 @@ if [[ -f "$work_dir/layout" ]]; then
     exit 1
   fi
 else
+  if ((coordinated)); then
+    for dataset in "${safe_datasets[@]}"; do
+      if [[ -e "$work_dir/$dataset.merged.sqlite" ]]; then
+        echo "$work_dir/$dataset.merged.sqlite exists but $work_dir has no layout; use an empty work dir" >&2
+        exit 1
+      fi
+    done
+  fi
   printf '%s\n' "$layout" >"$work_dir/layout"
 fi
 

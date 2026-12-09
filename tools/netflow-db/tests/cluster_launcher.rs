@@ -482,7 +482,7 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     for (leftover, message) in [
         (
             "first/.netflow.sqlite.abc123.publish.tmp",
-            "it holds a verified product",
+            "it should hold a verified",
         ),
         (
             "first/.netflow.sqlite.abc123.copying",
@@ -495,6 +495,10 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
         assert_eq!(fs::read_to_string(&leftover).unwrap(), "kept");
         fs::remove_file(&leftover).unwrap();
     }
+
+    let mut inside_work_dir = args.clone();
+    inside_work_dir[13] = cluster.path("work/second.sqlite").display().to_string();
+    refuse(&inside_work_dir, "must not be inside the work dir");
 
     let mut staging_output = args.clone();
     staging_output[13] = cluster
@@ -560,7 +564,7 @@ fn coordinated_publish_never_replaces_an_existing_file() {
     fs::remove_file(&second).unwrap();
     fs::remove_file(cluster.path("first/netflow.sqlite")).unwrap();
     let refused = cluster.launch(&as_strs(&args), &[]);
-    assert!(stderr(&refused).contains("it holds a verified product"));
+    assert!(stderr(&refused).contains("it should hold a verified"));
 }
 
 #[test]
@@ -609,4 +613,37 @@ fn single_dataset_ids_are_not_length_limited() {
     args[3] = "x".repeat(201);
     cluster.launch_ok(&as_strs(&args));
     assert!(cluster.path("out.sqlite").is_file());
+}
+
+#[test]
+fn coordinated_first_run_keeps_files_it_did_not_create() {
+    let cluster = Cluster::new();
+    let args = coordinated_args(&cluster, "nodeA");
+    let foreign = cluster.path(&format!("work/{FIRST}.merged.sqlite"));
+    fs::create_dir_all(cluster.path("work")).unwrap();
+    fs::write(&foreign, "foreign").unwrap();
+    let refused = cluster.launch(&as_strs(&args), &[]);
+
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("has no layout"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign");
+    assert!(!cluster.path("work/layout").exists());
+    assert!(!cluster.path("netflow-db.log").exists());
+}
+
+#[test]
+fn leftovers_of_a_longer_output_name_do_not_block_the_run() {
+    let cluster = Cluster::new();
+    let args = coordinated_args(&cluster, "nodeA");
+    fs::create_dir_all(cluster.path("first")).unwrap();
+    let other = cluster.path("first/.netflow.sqlite.daily.Abc123.publish.tmp");
+    fs::write(&other, "other").unwrap();
+    cluster.launch_ok(&as_strs(&args));
+
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    assert!(cluster.path("first/netflow.sqlite").is_file());
 }
