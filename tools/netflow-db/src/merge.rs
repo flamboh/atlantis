@@ -898,6 +898,7 @@ mod tests {
                 start_time: None,
                 end_time: None,
                 database_path: Some(database.to_owned()),
+                database_dir: None,
                 selection: Value::Null,
                 nfdump: self.executable.to_string_lossy().into_owned(),
                 force: false,

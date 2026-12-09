@@ -15,10 +15,14 @@ Required:
                        contiguous shards whose sizes differ by at most one day, assigned to
                        slots round-robin across hosts so every listed host gets work when
                        there are at least as many days as hosts.
-  --dataset ID         Dataset ID in the remote registry.
+  --dataset ID         Dataset ID in the remote registry. Repeat it for a coordinated run of two
+                       or more daily_active_sources datasets: each shard then runs one
+                       `netflow-db pipeline --dataset A --dataset B ...` process that decodes
+                       the captures once and builds every product.
   --start-date DATE    First local day (YYYY-MM-DD).
   --end-date DATE      Last local day, inclusive.
-  --output PATH        New merged product on this machine; it must not exist.
+  --output PATH        New merged product on this machine; it must not exist. Give one --output
+                       per --dataset, in the same order.
 
 Options (defaults may also come from the environment):
   --remote-dir DIR     Remote install directory [NETFLOW_CLUSTER_REMOTE_DIR, default:
@@ -26,7 +30,7 @@ Options (defaults may also come from the environment):
                        uses this same absolute path. It holds bin/netflow-db,
                        nfdump/libexec/nfdump, datasets.json and work/.
   --work-dir DIR       Local directory for shard copies, logs and the recorded layout
-                       [NETFLOW_CLUSTER_WORK_DIR, default: <output>.shards].
+                       [NETFLOW_CLUSTER_WORK_DIR, default: <first output>.shards].
   --keep-shards        Merge without consuming the local shard copies and keep them. By default
                        merge-shards --consume deletes each copy once its rows are committed,
                        so peak local disk stays near the output size plus one shard.
@@ -43,14 +47,20 @@ shard records the same product identity. Remote shard databases stay on host-loc
 shards are reattached, completed days are skipped, every shard is copied back again, and a
 partial merge left by an earlier failed run is deleted first. A rerun with a different layout is
 refused.
+
+A coordinated run names each shard <A>+<B>.<first>_<last> and writes its products to
+<remote-dir>/work/<shard>/<dataset>.sqlite with `pipeline --database-dir`, which needs a
+netflow-db that supports that flag on every host. A shard fails as a whole when its pipeline
+fails, and no product is merged until every shard succeeds. Products are merged and verified in
+<work-dir> and move to their outputs only after every product verifies.
 EOF
 }
 
 hosts=""
-dataset=""
+datasets=()
 start_date=""
 end_date=""
-output=""
+outputs=()
 remote_dir="${NETFLOW_CLUSTER_REMOTE_DIR:-}"
 work_dir="${NETFLOW_CLUSTER_WORK_DIR:-}"
 keep_shards=0
@@ -64,10 +74,10 @@ extra=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --hosts) hosts="$2"; shift 2 ;;
-    --dataset) dataset="$2"; shift 2 ;;
+    --dataset) datasets+=("$2"); shift 2 ;;
     --start-date) start_date="$2"; shift 2 ;;
     --end-date) end_date="$2"; shift 2 ;;
-    --output) output="$2"; shift 2 ;;
+    --output) outputs+=("$2"); shift 2 ;;
     --remote-dir) remote_dir="$2"; shift 2 ;;
     --work-dir) work_dir="$2"; shift 2 ;;
     --keep-shards) keep_shards=1; shift ;;
@@ -81,13 +91,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for required in hosts dataset start_date end_date output; do
+for required in hosts start_date end_date; do
   if [[ -z "${!required}" ]]; then
     echo "missing --${required//_/-}" >&2
     usage >&2
     exit 2
   fi
 done
+if [[ ${#datasets[@]} -eq 0 ]]; then
+  echo "missing --dataset" >&2
+  usage >&2
+  exit 2
+fi
+if [[ ${#outputs[@]} -eq 0 ]]; then
+  echo "missing --output" >&2
+  usage >&2
+  exit 2
+fi
+if [[ ${#outputs[@]} -ne ${#datasets[@]} ]]; then
+  echo "got ${#datasets[@]} --dataset and ${#outputs[@]} --output; give one --output per --dataset, in the same order" >&2
+  exit 2
+fi
+coordinated=0
+if ((${#datasets[@]} > 1)); then
+  coordinated=1
+fi
 remote_dir="${remote_dir:-$HOME/atlantis-cluster}"
 if [[ "$remote_dir" != /* ]]; then
   echo "--remote-dir must be absolute" >&2
@@ -98,12 +126,32 @@ if ! "$local_bin" merge-shards --help >/dev/null 2>&1; then
   echo "local netflow-db at $local_bin cannot run merge-shards; pass --netflow-db" >&2
   exit 2
 fi
-output="$(realpath -m "$output")"
-work_dir="$(realpath -m "${work_dir:-$output.shards}")"
-if [[ -e "$output" ]]; then
-  echo "output already exists: $output" >&2
-  exit 1
-fi
+safe_datasets=()
+for index in "${!datasets[@]}"; do
+  if [[ -z "${datasets[$index]}" || -z "${outputs[$index]}" ]]; then
+    echo "--dataset and --output values must not be empty" >&2
+    exit 2
+  fi
+  outputs[index]="$(realpath -m "${outputs[$index]}")"
+  safe_datasets+=("$(printf '%s' "${datasets[$index]}" | tr -c 'A-Za-z0-9_.-' '-')")
+  for ((other = 0; other < index; other++)); do
+    if [[ "${safe_datasets[$other]}" == "${safe_datasets[$index]}" ]]; then
+      echo "datasets ${datasets[$other]} and ${datasets[$index]} share the shard name ${safe_datasets[$index]}" >&2
+      exit 2
+    fi
+    if [[ "${outputs[$other]}" == "${outputs[$index]}" ]]; then
+      echo "two datasets share the output ${outputs[$index]}" >&2
+      exit 2
+    fi
+  done
+done
+work_dir="$(realpath -m "${work_dir:-${outputs[0]}.shards}")"
+for output in "${outputs[@]}"; do
+  if [[ -e "$output" ]]; then
+    echo "output already exists: $output" >&2
+    exit 1
+  fi
+done
 
 IFS=',' read -r -a host_specs <<<"$hosts"
 unique_hosts=()
@@ -154,7 +202,8 @@ longer_shards=$((${#days[@]} % shard_count))
 shard_hosts=()
 shard_names=()
 shard_ranges=()
-safe_dataset="$(printf '%s' "$dataset" | tr -c 'A-Za-z0-9_.-' '-')"
+shard_suffixes=()
+shard_group="$(IFS=+; printf '%s' "${safe_datasets[*]}")"
 first=0
 for ((shard = 0; shard < shard_count; shard++)); do
   last=$((first + per_shard - 1))
@@ -163,13 +212,15 @@ for ((shard = 0; shard < shard_count; shard++)); do
   fi
   shard_hosts+=("${slots[$shard]}")
   shard_ranges+=("${days[$first]} ${days[$last]}")
-  shard_names+=("$safe_dataset.${days[$first]}_${days[$last]}")
+  shard_suffixes+=("${days[$first]}_${days[$last]}")
+  shard_names+=("$shard_group.${days[$first]}_${days[$last]}")
   first=$((last + 1))
 done
 
 mkdir -p "$work_dir"
 layout="$(
-  printf 'dataset %s\nremote-dir %s\nflags %s\n' "$dataset" "$remote_dir" "${extra[*]}"
+  printf 'dataset %s\n' "${datasets[@]}"
+  printf 'remote-dir %s\nflags %s\n' "$remote_dir" "${extra[*]}"
   for index in "${!shard_names[@]}"; do
     printf 'shard %s %s\n' "${shard_hosts[$index]}" "${shard_ranges[$index]}"
   done
@@ -211,26 +262,42 @@ for host in "${unique_hosts[@]}"; do
 done
 
 run_shard() {
-  local host=$1 name=$2 first=$3 last=$4
+  local host=$1 name=$2 first=$3 last=$4 suffix=$5
   local remote_work="$remote_dir/work"
-  local db="$remote_work/$name.sqlite"
-  local snapshot="$remote_work/$name.snapshot.sqlite"
   local status="$remote_work/$name.status"
   local pid_file="$remote_work/$name.pid"
   local remote_log="$remote_work/$name.log"
-  local pipeline=(
-    "$remote_dir/bin/netflow-db" pipeline
-    --dataset "$dataset"
+  local pipeline=("$remote_dir/bin/netflow-db" pipeline)
+  local dbs=() snapshots=() index
+  for index in "${!datasets[@]}"; do
+    pipeline+=(--dataset "${datasets[$index]}")
+    if ((coordinated)); then
+      dbs+=("$remote_work/$name/${datasets[$index]}.sqlite")
+      snapshots+=("$remote_work/$name/${datasets[$index]}.snapshot.sqlite")
+    else
+      dbs+=("$remote_work/$name.sqlite")
+      snapshots+=("$remote_work/$name.snapshot.sqlite")
+    fi
+  done
+  pipeline+=(
     --datasets "$remote_dir/datasets.json"
     --start-date "$first"
     --end-date "$last"
-    --database-path "$db"
+  )
+  if ((coordinated)); then
+    pipeline+=(--database-dir "$remote_work/$name")
+  else
+    pipeline+=(--database-path "${dbs[0]}")
+  fi
+  pipeline+=(
     --nfdump "$remote_dir/nfdump/libexec/nfdump"
     "${extra[@]}"
   )
   local job
-  job="$(printf '%q ' "${pipeline[@]}") && rm -f $(remote_quote "$snapshot")"
-  job+=" && $(printf '%q ' "$remote_dir/bin/netflow-db" sqlite-maintenance "$db" "$snapshot")"
+  job="$(printf '%q ' "${pipeline[@]}") && rm -f $(printf '%q ' "${snapshots[@]}")"
+  for index in "${!dbs[@]}"; do
+    job+=" && $(printf '%q ' "$remote_dir/bin/netflow-db" sqlite-maintenance "${dbs[$index]}" "${snapshots[$index]}")"
+  done
   job+="; echo \$? > $(remote_quote "$status.tmp") && mv -f $(remote_quote "$status.tmp") $(remote_quote "$status")"
   local start
   start="cd $(remote_quote "$remote_work")
@@ -249,6 +316,7 @@ echo started"
   local probe
   probe="if [ -f $(remote_quote "$status") ]; then echo \"exit \$(cat $(remote_quote "$status"))\"
 elif kill -0 \"\$(cat $(remote_quote "$pid_file") 2>/dev/null)\" 2>/dev/null; then echo running
+elif [ -f $(remote_quote "$status") ]; then echo \"exit \$(cat $(remote_quote "$status"))\"
 else echo lost; fi"
   local result=""
   while true; do
@@ -266,18 +334,18 @@ else echo lost; fi"
     echo "shard $name on $host failed ($result); see $work_dir/$name.log" >&2
     return 1
   fi
-  scp -q -- "$host:$snapshot" "$work_dir/$name.sqlite"
-  ssh -o BatchMode=yes -- "$host" "rm -f $(remote_quote "$snapshot")"
+  for index in "${!snapshots[@]}"; do
+    scp -q -- "$host:${snapshots[$index]}" "$work_dir/${safe_datasets[$index]}.$suffix.sqlite"
+  done
+  ssh -o BatchMode=yes -- "$host" "rm -f $(printf '%q ' "${snapshots[@]}")"
 }
 
 pids=()
-shard_paths=()
 for index in "${!shard_names[@]}"; do
   read -r first last <<<"${shard_ranges[$index]}"
   echo "shard ${shard_names[$index]}: $first..$last on ${shard_hosts[$index]}"
-  run_shard "${shard_hosts[$index]}" "${shard_names[$index]}" "$first" "$last" &
+  run_shard "${shard_hosts[$index]}" "${shard_names[$index]}" "$first" "$last" "${shard_suffixes[$index]}" &
   pids+=("$!")
-  shard_paths+=("$work_dir/${shard_names[$index]}.sqlite")
 done
 
 failed=0
@@ -291,20 +359,50 @@ if ((failed)); then
   exit 1
 fi
 
-merge_flags=(--output "$output")
-if ((!keep_shards)); then
-  merge_flags+=(--consume)
-fi
-shopt -s nullglob
-for stale in "$(dirname "$output")/.$(basename "$output")."*.merge.tmp; do
-  echo "removing partial merge from an earlier run: $stale"
-  rm -f -- "$stale" "$stale-journal" "$stale-wal" "$stale-shm"
-done
-shopt -u nullglob
-"$local_bin" merge-shards "${merge_flags[@]}" "${shard_paths[@]}"
 verify_flags=(--require-data --require-processed --require-rollup-parity --require-no-raw-ip)
 if [[ " ${extra[*]} " != *" --no-maad "* ]]; then
   verify_flags+=(--require-maad-data)
 fi
-"$local_bin" verify "$output" --dataset-id "$dataset" "${verify_flags[@]}"
-echo "merged product: $output"
+merged=()
+for index in "${!datasets[@]}"; do
+  target="${outputs[$index]}"
+  if ((coordinated)); then
+    target="$work_dir/${safe_datasets[$index]}.merged.sqlite"
+  fi
+  merged+=("$target")
+  merge_flags=(--output "$target")
+  if ((!keep_shards)); then
+    merge_flags+=(--consume)
+  fi
+  shopt -s nullglob
+  stale_merges=("$(dirname "$target")/.$(basename "$target")."*.merge.tmp)
+  shopt -u nullglob
+  if ((coordinated)) && [[ -e "$target" ]]; then
+    stale_merges+=("$target")
+  fi
+  for stale in "${stale_merges[@]}"; do
+    echo "removing partial merge from an earlier run: $stale"
+    rm -f -- "$stale" "$stale-journal" "$stale-wal" "$stale-shm"
+  done
+  shard_paths=()
+  for suffix in "${shard_suffixes[@]}"; do
+    shard_paths+=("$work_dir/${safe_datasets[$index]}.$suffix.sqlite")
+  done
+  "$local_bin" merge-shards "${merge_flags[@]}" "${shard_paths[@]}"
+  "$local_bin" verify "$target" --dataset-id "${datasets[$index]}" "${verify_flags[@]}"
+done
+if ((coordinated)); then
+  for output in "${outputs[@]}"; do
+    if [[ -e "$output" ]]; then
+      echo "output appeared while merging: $output; verified products stay in $work_dir" >&2
+      exit 1
+    fi
+  done
+  for index in "${!outputs[@]}"; do
+    mkdir -p "$(dirname "${outputs[$index]}")"
+    mv -T -- "${merged[$index]}" "${outputs[$index]}"
+  done
+fi
+for output in "${outputs[@]}"; do
+  echo "merged product: $output"
+done

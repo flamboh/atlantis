@@ -96,6 +96,7 @@ pub struct PipelineRequest {
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub database_path: Option<PathBuf>,
+    pub database_dir: Option<PathBuf>,
     pub selection: Value,
     pub nfdump: String,
     pub force: bool,
@@ -115,6 +116,7 @@ impl PipelineRequest {
             start_time: None,
             end_time: None,
             database_path: None,
+            database_dir: None,
             selection: Value::Null,
             nfdump: "nfdump".into(),
             force: false,
@@ -431,6 +433,11 @@ pub fn run_many(
     for dataset_id in &dataset_ids {
         let mut single = request.clone();
         single.dataset_id = Some(dataset_id.clone());
+        single.database_path = request
+            .database_dir
+            .as_ref()
+            .map(|directory| directory.join(format!("{dataset_id}.sqlite")));
+        single.database_dir = None;
         pipelines.push(resolve_dataset_request(
             &single,
             &registry,
@@ -789,6 +796,11 @@ fn plan_single_output(pipeline: &ResolvedPipeline) -> Result<SingleOutputPlan, P
 }
 
 fn resolve_request(request: &PipelineRequest) -> Result<ResolvedPipeline, PipelineError> {
+    if request.database_dir.is_some() {
+        return Err(PipelineError::InvalidConfig(
+            "--database-dir requires two or more --dataset values; use --database-path for one product".into(),
+        ));
+    }
     match (&request.config_path, &request.dataset_id) {
         (Some(_), Some(_)) => return Err(PipelineError::ConflictingModes),
         (None, None) => return Err(PipelineError::MissingMode),
@@ -1135,6 +1147,8 @@ fn execute_many(plan: CompatiblePlan) -> Result<PipelineReport, PipelineError> {
         if let Err(error) = optimize_all_query_planner_statistics(&output.connection) {
             tracing::warn!(%error, "could not refresh SQLite planner statistics");
         }
+    }
+    for output in &mut outputs {
         if output.pipeline.require_complete {
             let incomplete = count_incomplete_coverage_for_layout(
                 &output.connection,
@@ -3815,6 +3829,7 @@ mod tests {
             start_time: None,
             end_time: None,
             database_path: None,
+            database_dir: None,
             selection: Value::Null,
             nfdump: executable.to_string_lossy().into_owned(),
             force: false,
@@ -3891,6 +3906,7 @@ mod tests {
                 start_time: None,
                 end_time: None,
                 database_path: None,
+                database_dir: None,
                 selection: Value::Null,
                 nfdump: "/bin/true".into(),
                 force: false,
@@ -4105,6 +4121,7 @@ mod tests {
             start_time: None,
             end_time: None,
             database_path: None,
+            database_dir: None,
             selection: Value::Null,
             nfdump: executable.to_string_lossy().into_owned(),
             force: false,
@@ -4171,6 +4188,147 @@ mod tests {
         let error = resolve_request(&request).unwrap_err().to_string();
 
         assert!(error.contains("require locality rules"), "{error}");
+    }
+
+    #[test]
+    fn coordinated_database_dir_names_outputs_by_dataset_without_changing_identity() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().join("captures");
+        write_nfcapd_day(&root, "edge", "2025-06-01");
+        let executable = temporary.path().join("fake-nfdump");
+        write_fake_nfdump(&executable, &temporary.path().join("invocations"));
+        let registry = temporary.path().join("datasets.json");
+        let registry_db = |id: &str| {
+            temporary
+                .path()
+                .join("registry")
+                .join(format!("{id}.sqlite"))
+        };
+        fs::write(
+            &registry,
+            serde_json::to_vec(&json!(["first", "second"].map(|id| json!({
+                "dataset_id": id,
+                "root_path": root,
+                "db_path": registry_db(id),
+                "source_ids": ["edge"],
+                "locality": [{"type": "tos_anonymized"}],
+                "selection": {
+                    "kind": "daily_active_sources",
+                    "ip_prefix": if id == "first" { "192.0.0.0/16" } else { "198.51.0.0/16" }
+                }
+            }))))
+            .unwrap(),
+        )
+        .unwrap();
+        let ids = vec!["first".to_owned(), "second".to_owned()];
+        let request = coordinated_request(registry, &executable, "2025-06-01", "2025-06-01");
+        let directory = temporary.path().join("shard");
+        let mut in_directory = request.clone();
+        in_directory.database_dir = Some(directory.clone());
+
+        run_many(in_directory.clone(), ids.clone()).unwrap();
+        for id in &ids {
+            assert!(directory.join(format!("{id}.sqlite")).is_file());
+            assert!(!registry_db(id).exists());
+        }
+        run_many(request.clone(), ids.clone()).unwrap();
+
+        let identity = |path: &Path| {
+            Connection::open(path)
+                .unwrap()
+                .query_row(
+                    "SELECT config_json, selection_json, product_fingerprint FROM pipeline_product",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+        for id in &ids {
+            assert_eq!(
+                identity(&directory.join(format!("{id}.sqlite"))),
+                identity(&registry_db(id))
+            );
+        }
+
+        let mut single = in_directory;
+        single.dataset_id = Some("first".into());
+        assert!(
+            run(single)
+                .unwrap_err()
+                .to_string()
+                .contains("--database-dir requires two or more --dataset values")
+        );
+        let mut both = request;
+        both.database_dir = Some(directory);
+        both.database_path = Some(temporary.path().join("explicit.sqlite"));
+        assert!(run_many(both, ids).is_err());
+    }
+
+    #[test]
+    fn coordinated_strict_coverage_failure_optimizes_every_output() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().join("captures");
+        write_nfcapd_day(&root, "edge", "2025-06-01");
+        fs::remove_file(root.join("edge/2025/06/01/nfcapd.202506010000")).unwrap();
+        let executable = temporary.path().join("fake-nfdump");
+        write_fake_nfdump(&executable, &temporary.path().join("invocations"));
+        let registry = temporary.path().join("datasets.json");
+        let first_db = temporary.path().join("first.sqlite");
+        let second_db = temporary.path().join("second.sqlite");
+        fs::write(
+            &registry,
+            serde_json::to_vec(&json!([
+                {
+                    "dataset_id": "first",
+                    "root_path": root,
+                    "db_path": first_db,
+                    "source_ids": ["edge"],
+                    "locality": [{"type": "tos_anonymized"}],
+                    "selection": {
+                        "kind": "daily_active_sources",
+                        "ip_prefix": "192.0.0.0/16"
+                    }
+                },
+                {
+                    "dataset_id": "second",
+                    "root_path": root,
+                    "db_path": second_db,
+                    "source_ids": ["edge"],
+                    "locality": [{"type": "tos_anonymized"}],
+                    "selection": {
+                        "kind": "daily_active_sources",
+                        "ip_prefix": "198.51.0.0/16"
+                    }
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut request = coordinated_request(registry, &executable, "2025-06-01", "2025-06-01");
+        request.require_complete = true;
+
+        let error = run_many(request, vec!["first".into(), "second".into()]).unwrap_err();
+        assert!(matches!(error, PipelineError::IncompleteCoverage(_)));
+
+        for database in [&first_db, &second_db] {
+            let stats = Connection::open(database)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM sqlite_stat1", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert!(
+                stats > 0,
+                "{} has no planner statistics",
+                database.display()
+            );
+        }
     }
 
     #[test]
