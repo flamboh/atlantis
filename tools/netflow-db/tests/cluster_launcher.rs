@@ -497,7 +497,7 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     ] {
         let leftover = cluster.path(leftover);
         fs::write(&leftover, "kept").unwrap();
-        refuse(&args, "delete every .publish.tmp and .copying file");
+        refuse(&args, "for each output of this run, delete its");
         assert_eq!(fs::read_to_string(&leftover).unwrap(), "kept");
         fs::remove_file(&leftover).unwrap();
     }
@@ -581,7 +581,7 @@ fn coordinated_publish_never_replaces_an_existing_file() {
     fs::remove_file(&second).unwrap();
     fs::remove_file(cluster.path("first/netflow.sqlite")).unwrap();
     let refused = cluster.launch(&as_strs(&args), &[]);
-    assert!(stderr(&refused).contains("delete every .publish.tmp and .copying file"));
+    assert!(stderr(&refused).contains("for each output of this run, delete its"));
 
     for output in ["first", "second"] {
         for entry in fs::read_dir(cluster.path(output)).unwrap() {

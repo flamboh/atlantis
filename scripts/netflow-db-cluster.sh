@@ -188,7 +188,7 @@ for index in "${!outputs[@]}"; do
     shopt -u nullglob
     for leftover in "${leftovers[@]}"; do
       echo "found $leftover from an interrupted publish" >&2
-      echo "delete every .publish.tmp and .copying file beside the outputs, and any output that run already published, then rerun; the rerun rebuilds the products from the remote shards without decoding again" >&2
+      echo "for each output of this run, delete its .<output>.XXXXXX.publish.tmp and .<output>.XXXXXX.copying files, and the output itself if that run already published it, then rerun; the rerun rebuilds the products from the remote shards without decoding again" >&2
       exit 1
     done
   fi
@@ -470,7 +470,7 @@ if ((coordinated)); then
       for ((published = 0; published < index; published++)); do
         echo "already published: ${outputs[$published]}" >&2
       done
-      echo "verified products, kept for you to move or delete: ${staged[*]}" >&2
+      echo "verified products, kept for you to delete before rerunning: ${staged[*]}" >&2
       exit 1
     fi
   done

@@ -179,7 +179,7 @@ If a shard fails, the merge fails, or you press Ctrl-C, run the same command aga
 Common problems:
 
 - A rerun with different `--hosts`, dates, datasets, or dataset order is refused. To resume, rerun with the original arguments. To start over, pass a new, empty `--work-dir`.
-- `found ... from an interrupted publish`: an earlier run verified the subsets but could not put them all in place. Delete every `.publish.tmp` and `.copying` file beside the outputs, and any output that run already published (its log lists them). Then run the command again. It rebuilds the subsets from the remote shards without decoding again.
+- `found ... from an interrupted publish`: an earlier run verified the subsets but could not put them all in place. For each output of this run, delete its `.<output>.XXXXXX.publish.tmp` and `.<output>.XXXXXX.copying` files, and the output itself if that run already published it (its log lists them). Then run the command again. It rebuilds the subsets from the remote shards without decoding again.
 - Do not redeploy nfdump while shards are running. The shards stop, and a different nfdump build is incompatible with the finished shards.
 
 When you are finished, delete `work/` under the remote directory on each host.
