@@ -149,6 +149,13 @@ for index in "${!datasets[@]}"; do
       echo "two datasets share the output ${outputs[$index]}" >&2
       exit 2
     fi
+    for pair in "$other $index" "$index $other"; do
+      read -r one two <<<"$pair"
+      if [[ "$(dirname "${outputs[$one]}")" == "$(dirname "${outputs[$two]}")" && "$(basename "${outputs[$two]}")" == ".$(basename "${outputs[$one]}")."* ]]; then
+        echo "output ${outputs[$two]} collides with the staging names of ${outputs[$one]}" >&2
+        exit 2
+      fi
+    done
     for sidecar in -journal -wal -shm; do
       if [[ "${outputs[$other]}$sidecar" == "${outputs[$index]}" || "${outputs[$index]}$sidecar" == "${outputs[$other]}" ]]; then
         echo "outputs ${outputs[$other]} and ${outputs[$index]} collide with a SQLite sidecar" >&2
@@ -163,10 +170,19 @@ for output in "${outputs[@]}"; do
     echo "output already exists: $output" >&2
     exit 1
   fi
-  staged="$(dirname "$output")/.$(basename "$output").publish.tmp"
-  if ((coordinated)) && [[ -e "$staged" ]]; then
-    echo "found $staged from an interrupted publish; it holds a verified product: move it to $output by hand or delete it, then rerun" >&2
-    exit 1
+  if ((coordinated)); then
+    shopt -s nullglob
+    prefix="$(dirname "$output")/.$(basename "$output")."
+    leftovers=("$prefix"*.publish.tmp "$prefix"*.copying)
+    shopt -u nullglob
+    for leftover in "${leftovers[@]}"; do
+      if [[ "$leftover" == *.publish.tmp ]]; then
+        echo "found $leftover from an interrupted publish; it holds a verified product: move it to $output by hand or delete it, then rerun" >&2
+      else
+        echo "found $leftover from an interrupted publish; it is an incomplete copy: delete it, then rerun" >&2
+      fi
+      exit 1
+    done
   fi
 done
 
@@ -423,21 +439,23 @@ done
 if ((coordinated)); then
   staged=()
   for index in "${!outputs[@]}"; do
-    staged+=("$(dirname "${outputs[$index]}")/.$(basename "${outputs[$index]}").publish.tmp")
-    mkdir -p "$(dirname "${outputs[$index]}")"
-    mv -T -- "${merged[$index]}" "${staged[$index]}"
+    output="${outputs[$index]}"
+    mkdir -p "$(dirname "$output")"
+    copying="$(mktemp -p "$(dirname "$output")" --suffix=.copying ".$(basename "$output").XXXXXX")"
+    mv -fT -- "${merged[$index]}" "$copying"
+    staged+=("${copying%.copying}.publish.tmp")
+    ln -T -- "$copying" "${staged[$index]}"
+    rm -f -- "$copying"
   done
-  published=()
   for index in "${!outputs[@]}"; do
     if ! ln -T -- "${staged[$index]}" "${outputs[$index]}"; then
-      echo "could not publish ${outputs[$index]}; nothing was published" >&2
-      for output in "${published[@]}"; do
-        rm -f -- "$output"
+      echo "could not publish ${outputs[$index]}" >&2
+      for ((published = 0; published < index; published++)); do
+        echo "already published: ${outputs[$published]}" >&2
       done
-      echo "the verified products are kept at: ${staged[*]}" >&2
+      echo "verified products, kept for you to move or delete: ${staged[*]}" >&2
       exit 1
     fi
-    published+=("${outputs[$index]}")
   done
   rm -f -- "${staged[@]}"
 fi

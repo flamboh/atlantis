@@ -332,14 +332,16 @@ The shard's log, pid and status files use the same `<A>+<B>.<first>_<last>` name
 pipeline fails the whole shard. Local copies are named `<dataset>.<first>_<last>.sqlite`. After
 every shard succeeds, each product is merged into `<work-dir>/<dataset>.merged.sqlite` and verified
 with the same flags a single-dataset run uses; only after all products verify are they moved to
-their outputs: each first moves to a hidden `.<output>.publish.tmp` beside its output, then each is
-hard-linked to its output with `ln -T`, which never replaces an existing file. If one link fails, the
-links made so far are removed, the staged products stay, and the launcher exits; a later run refuses
-to start while any `.publish.tmp` exists, so a person decides what to do with them. A rerun deletes
-unfinished merges in the work dir. Outputs that are each other's SQLite `-journal`, `-wal` or `-shm`
-paths are refused. The layout file lists each
-dataset on its own `dataset` line, so a single-dataset layout is unchanged and a rerun with a
-different dataset set or order is refused.
+their outputs. Each is first copied beside its output under a unique `.<output>.<random>.copying`
+name, then hard-linked to `.<output>.<random>.publish.tmp` once the copy is complete, so a
+`.publish.tmp` always holds a whole verified product. Then each is hard-linked to its output with
+`ln -T`, which never replaces an existing file. If a link fails, the launcher stops, lists the
+outputs already published, and keeps every `.publish.tmp`; it never deletes a file it did not just
+create. A later run refuses to start while any of these leftovers exist, so a person decides what to
+do with them. A rerun deletes unfinished merges in the work dir. Outputs that are each other's
+SQLite `-journal`, `-wal` or `-shm` paths, or that match another output's staging names, are
+refused. The layout file lists each dataset on its own `dataset` line, so a single-dataset layout
+is unchanged and a rerun with a different dataset set or order is refused.
 
 ## Native decoder contract
 

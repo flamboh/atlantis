@@ -178,7 +178,7 @@ If a shard fails, the merge fails, or you press Ctrl-C, run the same command aga
 Common problems:
 
 - A rerun with different `--hosts`, dates, datasets, or dataset order is refused. Delete `<first output>.shards/layout` to start over.
-- `found .../.netflow.sqlite.publish.tmp from an interrupted publish`: an earlier run verified the subsets but could not put them all in place. Each `.publish.tmp` is a verified subset. Move each one to its output, or delete them to rebuild, then run the command again.
+- `found ... from an interrupted publish`: an earlier run verified the subsets but could not put them all in place. A `.publish.tmp` file is a verified subset: move it to its output, or delete it to rebuild. A `.copying` file is an incomplete copy: delete it. Then run the command again.
 - Do not redeploy nfdump while shards are running. The shards stop, and a different nfdump build is incompatible with the finished shards.
 
 When you are finished, delete `work/` under the remote directory on each host.

@@ -479,11 +479,29 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     refuse(&sidecar_output, "collide with a SQLite sidecar");
 
     fs::create_dir_all(cluster.path("first")).unwrap();
-    let staged = cluster.path("first/.netflow.sqlite.publish.tmp");
-    fs::write(&staged, "verified").unwrap();
-    refuse(&args, "from an interrupted publish");
-    assert_eq!(fs::read_to_string(&staged).unwrap(), "verified");
-    fs::remove_file(&staged).unwrap();
+    for (leftover, message) in [
+        (
+            "first/.netflow.sqlite.abc123.publish.tmp",
+            "it holds a verified product",
+        ),
+        (
+            "first/.netflow.sqlite.abc123.copying",
+            "it is an incomplete copy",
+        ),
+    ] {
+        let leftover = cluster.path(leftover);
+        fs::write(&leftover, "kept").unwrap();
+        refuse(&args, message);
+        assert_eq!(fs::read_to_string(&leftover).unwrap(), "kept");
+        fs::remove_file(&leftover).unwrap();
+    }
+
+    let mut staging_output = args.clone();
+    staging_output[13] = cluster
+        .path("first/.netflow.sqlite.x")
+        .display()
+        .to_string();
+    refuse(&staging_output, "collides with the staging names");
 
     fs::create_dir_all(cluster.path("second")).unwrap();
     fs::write(cluster.path("second/netflow.sqlite"), "existing").unwrap();
@@ -505,7 +523,7 @@ fn coordinated_work_dir_defaults_beside_the_first_output() {
 }
 
 #[test]
-fn coordinated_publish_rolls_back_when_an_output_appears() {
+fn coordinated_publish_never_replaces_an_existing_file() {
     let cluster = Cluster::new();
     let args = coordinated_args(&cluster, "nodeA");
     let second = cluster.path("second/netflow.sqlite");
@@ -516,24 +534,50 @@ fn coordinated_publish_rolls_back_when_an_output_appears() {
     );
 
     assert!(!failed.status.success());
-    assert!(
-        stderr(&failed).contains("nothing was published"),
-        "{}",
-        stderr(&failed)
-    );
-    assert!(!cluster.path("first/netflow.sqlite").exists());
+    let message = stderr(&failed);
+    assert!(message.contains("could not publish"), "{message}");
+    assert!(message.contains("already published"), "{message}");
     assert_eq!(fs::read_to_string(&second).unwrap(), "intruder\n");
-    for staged in ["first", "second"] {
-        assert!(
-            cluster
-                .path(&format!("{staged}/.netflow.sqlite.publish.tmp"))
-                .is_file()
+    assert_eq!(
+        fs::read_to_string(cluster.path("first/netflow.sqlite")).unwrap(),
+        format!("{FIRST} 2025-06-01\n")
+    );
+    for (dataset, output) in [(FIRST, "first"), (SECOND, "second")] {
+        let staged = fs::read_dir(cluster.path(output))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_str().unwrap().ends_with(".publish.tmp"))
+            .collect::<Vec<_>>();
+        assert_eq!(staged.len(), 1, "{staged:?}");
+        assert_eq!(
+            fs::read_to_string(&staged[0]).unwrap(),
+            format!("{dataset} 2025-06-01\n")
         );
     }
 
-    fs::remove_file(&second).unwrap();
     let refused = cluster.launch(&as_strs(&args), &[]);
-    assert!(stderr(&refused).contains("from an interrupted publish"));
+    assert!(stderr(&refused).contains("output already exists"));
+    fs::remove_file(&second).unwrap();
+    fs::remove_file(cluster.path("first/netflow.sqlite")).unwrap();
+    let refused = cluster.launch(&as_strs(&args), &[]);
+    assert!(stderr(&refused).contains("it holds a verified product"));
+}
+
+#[test]
+fn coordinated_staging_does_not_replace_a_file_that_appears_during_the_run() {
+    let cluster = Cluster::new();
+    let args = coordinated_args(&cluster, "nodeA");
+    let foreign = cluster.path("first/.netflow.sqlite.publish.tmp");
+    fs::create_dir_all(cluster.path("first")).unwrap();
+    let output = cluster.launch(
+        &as_strs(&args),
+        &[("FAKE_VERIFY_CREATES", foreign.to_str().unwrap())],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "intruder\n");
+    assert!(cluster.path("first/netflow.sqlite").is_file());
+    assert!(cluster.path("second/netflow.sqlite").is_file());
 }
 
 #[test]
