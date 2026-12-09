@@ -491,19 +491,13 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     refuse(&sidecar_output, "collide with a SQLite sidecar");
 
     fs::create_dir_all(cluster.path("first")).unwrap();
-    for (leftover, message) in [
-        (
-            "first/.netflow.sqlite.abc123.publish.tmp",
-            "it should hold a verified",
-        ),
-        (
-            "first/.netflow.sqlite.abc123.copying",
-            "it is an incomplete copy",
-        ),
+    for leftover in [
+        "first/.netflow.sqlite.abc123.publish.tmp",
+        "first/.netflow.sqlite.abc123.copying",
     ] {
         let leftover = cluster.path(leftover);
         fs::write(&leftover, "kept").unwrap();
-        refuse(&args, message);
+        refuse(&args, "delete every .publish.tmp and .copying file");
         assert_eq!(fs::read_to_string(&leftover).unwrap(), "kept");
         fs::remove_file(&leftover).unwrap();
     }
@@ -519,6 +513,8 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
 
     let mut inside_work_dir = args.clone();
     inside_work_dir[13] = cluster.path("work/second.sqlite").display().to_string();
+    refuse(&inside_work_dir, "must not be inside the work dir");
+    inside_work_dir[13] = cluster.path("work").display().to_string();
     refuse(&inside_work_dir, "must not be inside the work dir");
 
     let mut staging_output = args.clone();
@@ -585,7 +581,23 @@ fn coordinated_publish_never_replaces_an_existing_file() {
     fs::remove_file(&second).unwrap();
     fs::remove_file(cluster.path("first/netflow.sqlite")).unwrap();
     let refused = cluster.launch(&as_strs(&args), &[]);
-    assert!(stderr(&refused).contains("it should hold a verified"));
+    assert!(stderr(&refused).contains("delete every .publish.tmp and .copying file"));
+
+    for output in ["first", "second"] {
+        for entry in fs::read_dir(cluster.path(output)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_str().unwrap().ends_with(".publish.tmp") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+    cluster.launch_ok(&as_strs(&args));
+    for (dataset, output) in [(FIRST, "first"), (SECOND, "second")] {
+        assert_eq!(
+            fs::read_to_string(cluster.path(&format!("{output}/netflow.sqlite"))).unwrap(),
+            format!("{dataset} 2025-06-01\n")
+        );
+    }
 }
 
 #[test]

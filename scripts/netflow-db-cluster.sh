@@ -172,7 +172,7 @@ for index in "${!outputs[@]}"; do
     exit 1
   fi
   if ((coordinated)); then
-    if [[ "$output" == "$work_dir"/* ]]; then
+    if [[ "$output" == "$work_dir" || "$output" == "$work_dir"/* ]]; then
       echo "output $output must not be inside the work dir $work_dir" >&2
       exit 2
     fi
@@ -187,11 +187,8 @@ for index in "${!outputs[@]}"; do
     leftovers=("$prefix"??????.publish.tmp "$prefix"??????.copying)
     shopt -u nullglob
     for leftover in "${leftovers[@]}"; do
-      if [[ "$leftover" == *.publish.tmp ]]; then
-        echo "found $leftover from an interrupted publish; it should hold a verified ${datasets[$index]} product: check it with \`netflow-db verify $leftover --dataset-id ${datasets[$index]}\`, then move it to $output or delete it, and rerun" >&2
-      else
-        echo "found $leftover from an interrupted publish; it is an incomplete copy: delete it, then rerun" >&2
-      fi
+      echo "found $leftover from an interrupted publish" >&2
+      echo "delete every .publish.tmp and .copying file beside the outputs, and any output that run already published, then rerun; the rerun rebuilds the products from the remote shards without decoding again" >&2
       exit 1
     done
   fi

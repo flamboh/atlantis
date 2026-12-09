@@ -337,8 +337,8 @@ name, then hard-linked to `.<output>.<random>.publish.tmp` once the copy is comp
 `.publish.tmp` always holds a whole verified product. Then each is hard-linked to its output with
 `ln -T`, which never replaces an existing file. If a link fails, the launcher stops, lists the
 outputs already published, and keeps every `.publish.tmp`; it never deletes a file it did not just
-create. A later run refuses to start while any of these leftovers exist, so a person decides what to
-do with them. A rerun with the recorded layout deletes unfinished merges in the work dir; a first run needs an empty,
+create. A later run refuses to start while any of these leftovers exist; the operator deletes them and
+any output that run already published, and the rerun rebuilds from the remote shards. A rerun with the recorded layout deletes unfinished merges in the work dir; a first run needs an empty,
 readable work dir; a leftover `-journal`, `-wal` or `-shm` beside a missing output is refused, so
 SQLite never applies it to the new product; and outputs may not be inside the work dir. Outputs that are each other's
 SQLite `-journal`, `-wal` or `-shm` paths, or that match another output's staging names, are
