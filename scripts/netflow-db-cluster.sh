@@ -52,7 +52,9 @@ A coordinated run names each shard <A>+<B>.<first>_<last> and writes its product
 <remote-dir>/work/<shard>/<dataset>.sqlite with `pipeline --database-dir`, which needs a
 netflow-db that supports that flag on every host. A shard fails as a whole when its pipeline
 fails, and no product is merged until every shard succeeds. Products are merged and verified in
-<work-dir> and move to their outputs only after every product verifies.
+<work-dir> and move to their outputs only after every product verifies, so peak local disk is
+about the sum of all products plus one shard. Coordinated dataset IDs may only use A-Z, a-z, 0-9,
+'_', '.' and '-'.
 EOF
 }
 
@@ -134,6 +136,10 @@ for index in "${!datasets[@]}"; do
   fi
   outputs[index]="$(realpath -m "${outputs[$index]}")"
   safe_datasets+=("$(printf '%s' "${datasets[$index]}" | tr -c 'A-Za-z0-9_.-' '-')")
+  if ((coordinated)) && [[ "${safe_datasets[$index]}" != "${datasets[$index]}" ]]; then
+    echo "coordinated dataset IDs may only use A-Z, a-z, 0-9, '_', '.' and '-': ${datasets[$index]}" >&2
+    exit 2
+  fi
   for ((other = 0; other < index; other++)); do
     if [[ "${safe_datasets[$other]}" == "${safe_datasets[$index]}" ]]; then
       echo "datasets ${datasets[$other]} and ${datasets[$index]} share the shard name ${safe_datasets[$index]}" >&2
@@ -204,6 +210,10 @@ shard_names=()
 shard_ranges=()
 shard_suffixes=()
 shard_group="$(IFS=+; printf '%s' "${safe_datasets[*]}")"
+if ((${#shard_group} > 200)); then
+  echo "the joined dataset IDs are too long for shard file names (${#shard_group} > 200 characters)" >&2
+  exit 2
+fi
 first=0
 for ((shard = 0; shard < shard_count; shard++)); do
   last=$((first + per_shard - 1))
@@ -377,8 +387,13 @@ for index in "${!datasets[@]}"; do
   shopt -s nullglob
   stale_merges=("$(dirname "$target")/.$(basename "$target")."*.merge.tmp)
   shopt -u nullglob
-  if ((coordinated)) && [[ -e "$target" ]]; then
-    stale_merges+=("$target")
+  if ((coordinated)); then
+    output="${outputs[$index]}"
+    for stale in "$target" "$(dirname "$output")/.$(basename "$output").publish.tmp"; do
+      if [[ -e "$stale" ]]; then
+        stale_merges+=("$stale")
+      fi
+    done
   fi
   for stale in "${stale_merges[@]}"; do
     echo "removing partial merge from an earlier run: $stale"
@@ -392,15 +407,20 @@ for index in "${!datasets[@]}"; do
   "$local_bin" verify "$target" --dataset-id "${datasets[$index]}" "${verify_flags[@]}"
 done
 if ((coordinated)); then
+  staged=()
+  for index in "${!outputs[@]}"; do
+    staged+=("$(dirname "${outputs[$index]}")/.$(basename "${outputs[$index]}").publish.tmp")
+    mkdir -p "$(dirname "${outputs[$index]}")"
+    mv -T -- "${merged[$index]}" "${staged[$index]}"
+  done
   for output in "${outputs[@]}"; do
     if [[ -e "$output" ]]; then
-      echo "output appeared while merging: $output; verified products stay in $work_dir" >&2
+      echo "output appeared while merging: $output; rerun after moving it away" >&2
       exit 1
     fi
   done
   for index in "${!outputs[@]}"; do
-    mkdir -p "$(dirname "${outputs[$index]}")"
-    mv -T -- "${merged[$index]}" "${outputs[$index]}"
+    mv -T -- "${staged[$index]}" "${outputs[$index]}"
   done
 fi
 for output in "${outputs[@]}"; do

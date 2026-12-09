@@ -170,6 +170,8 @@ To build coordinated subsets (see above) in one pass, repeat `--dataset` and giv
 - Each shard runs one pipeline process that builds every subset, so `host:2` still means at most two pipelines on that host.
 - The hosts need a `netflow-db` with `pipeline --database-dir`. Deploy one with `--deploy-bin`.
 - No subset is merged until every shard succeeds, and the outputs appear only after every subset passes `verify`.
+- Local disk must hold every subset at once, plus one shard.
+- Dataset IDs may only use letters, digits, `_`, `.` and `-`.
 
 If a shard fails, the merge fails, or you press Ctrl-C, run the same command again. It resumes where it stopped, and shards on the hosts keep running after Ctrl-C.
 

@@ -331,7 +331,8 @@ The shard's log, pid and status files use the same `<A>+<B>.<first>_<last>` name
 pipeline fails the whole shard. Local copies are named `<dataset>.<first>_<last>.sqlite`. After
 every shard succeeds, each product is merged into `<work-dir>/<dataset>.merged.sqlite` and verified
 with the same flags a single-dataset run uses; only after all products verify are they moved to
-their outputs. A rerun deletes unpublished merges from an earlier run. The layout file lists each
+their outputs: each first moves to a hidden `.<output>.publish.tmp` beside its output, and only then
+are they renamed into place. A rerun deletes unpublished merges from an earlier run. The layout file lists each
 dataset on its own `dataset` line, so a single-dataset layout is unchanged and a rerun with a
 different dataset set or order is refused.
 

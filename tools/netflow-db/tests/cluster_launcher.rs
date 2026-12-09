@@ -418,6 +418,9 @@ fn coordinated_failure_merges_nothing_and_rerun_resumes() {
 
     let stale = cluster.path(&format!("work/.{FIRST}.merged.sqlite.abc.merge.tmp"));
     fs::write(&stale, "partial").unwrap();
+    fs::create_dir_all(cluster.path("first")).unwrap();
+    let unpublished = cluster.path("first/.netflow.sqlite.publish.tmp");
+    fs::write(&unpublished, "unpublished").unwrap();
     fs::write(
         cluster.path(&format!("work/{SECOND}.merged.sqlite")),
         "unpublished",
@@ -427,6 +430,7 @@ fn coordinated_failure_merges_nothing_and_rerun_resumes() {
     let stdout = cluster.launch_ok(&as_strs(&args));
 
     assert!(!stale.exists());
+    assert!(!unpublished.exists());
     assert!(stdout.contains("removing partial merge from an earlier run"));
     assert_eq!(cluster.invocations("pipeline").len(), 2);
     assert_eq!(cluster.invocations("merge-shards").len(), 2);
@@ -460,7 +464,30 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     shared_output[13] = shared_output[11].clone();
     refuse(&shared_output, "share the output");
 
+    let mut unsafe_id = args.clone();
+    unsafe_id[5] = "has space".into();
+    refuse(&unsafe_id, "coordinated dataset IDs may only use");
+
+    let mut long_ids = args.clone();
+    long_ids[3] = "a".repeat(120);
+    long_ids[5] = "b".repeat(120);
+    refuse(&long_ids, "too long for shard file names");
+
     fs::create_dir_all(cluster.path("second")).unwrap();
     fs::write(cluster.path("second/netflow.sqlite"), "existing").unwrap();
     refuse(&args, "output already exists");
+}
+
+#[test]
+fn coordinated_work_dir_defaults_beside_the_first_output() {
+    let cluster = Cluster::new();
+    let mut args = coordinated_args(&cluster, "nodeA");
+    args.truncate(14);
+    cluster.launch_ok(&as_strs(&args));
+
+    assert!(cluster.path("first/netflow.sqlite.shards/layout").is_file());
+    assert!(!cluster.path("second/netflow.sqlite.shards").exists());
+    assert!(cluster.path("first/netflow.sqlite").is_file());
+    assert!(cluster.path("second/netflow.sqlite").is_file());
+    assert!(!cluster.path("first/.netflow.sqlite.publish.tmp").exists());
 }
