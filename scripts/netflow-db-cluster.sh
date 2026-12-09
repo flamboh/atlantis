@@ -149,12 +149,23 @@ for index in "${!datasets[@]}"; do
       echo "two datasets share the output ${outputs[$index]}" >&2
       exit 2
     fi
+    for sidecar in -journal -wal -shm; do
+      if [[ "${outputs[$other]}$sidecar" == "${outputs[$index]}" || "${outputs[$index]}$sidecar" == "${outputs[$other]}" ]]; then
+        echo "outputs ${outputs[$other]} and ${outputs[$index]} collide with a SQLite sidecar" >&2
+        exit 2
+      fi
+    done
   done
 done
 work_dir="$(realpath -m "${work_dir:-${outputs[0]}.shards}")"
 for output in "${outputs[@]}"; do
   if [[ -e "$output" ]]; then
     echo "output already exists: $output" >&2
+    exit 1
+  fi
+  staged="$(dirname "$output")/.$(basename "$output").publish.tmp"
+  if ((coordinated)) && [[ -e "$staged" ]]; then
+    echo "found $staged from an interrupted publish; it holds a verified product: move it to $output by hand or delete it, then rerun" >&2
     exit 1
   fi
 done
@@ -210,7 +221,7 @@ shard_names=()
 shard_ranges=()
 shard_suffixes=()
 shard_group="$(IFS=+; printf '%s' "${safe_datasets[*]}")"
-if ((${#shard_group} > 200)); then
+if ((coordinated && ${#shard_group} > 200)); then
   echo "the joined dataset IDs are too long for shard file names (${#shard_group} > 200 characters)" >&2
   exit 2
 fi
@@ -283,7 +294,7 @@ run_shard() {
     pipeline+=(--dataset "${datasets[$index]}")
     if ((coordinated)); then
       dbs+=("$remote_work/$name/${datasets[$index]}.sqlite")
-      snapshots+=("$remote_work/$name/${datasets[$index]}.snapshot.sqlite")
+      snapshots+=("$remote_work/$name.snapshots/${datasets[$index]}.sqlite")
     else
       dbs+=("$remote_work/$name.sqlite")
       snapshots+=("$remote_work/$name.snapshot.sqlite")
@@ -305,6 +316,9 @@ run_shard() {
   )
   local job
   job="$(printf '%q ' "${pipeline[@]}") && rm -f $(printf '%q ' "${snapshots[@]}")"
+  if ((coordinated)); then
+    job+=" && mkdir -p $(remote_quote "$remote_work/$name.snapshots")"
+  fi
   for index in "${!dbs[@]}"; do
     job+=" && $(printf '%q ' "$remote_dir/bin/netflow-db" sqlite-maintenance "${dbs[$index]}" "${snapshots[$index]}")"
   done
@@ -347,7 +361,12 @@ else echo lost; fi"
   for index in "${!snapshots[@]}"; do
     scp -q -- "$host:${snapshots[$index]}" "$work_dir/${safe_datasets[$index]}.$suffix.sqlite"
   done
-  ssh -o BatchMode=yes -- "$host" "rm -f $(printf '%q ' "${snapshots[@]}")"
+  local cleanup
+  cleanup="rm -f $(printf '%q ' "${snapshots[@]}")"
+  if ((coordinated)); then
+    cleanup+=" && rmdir $(remote_quote "$remote_work/$name.snapshots")"
+  fi
+  ssh -o BatchMode=yes -- "$host" "$cleanup"
 }
 
 pids=()
@@ -387,13 +406,8 @@ for index in "${!datasets[@]}"; do
   shopt -s nullglob
   stale_merges=("$(dirname "$target")/.$(basename "$target")."*.merge.tmp)
   shopt -u nullglob
-  if ((coordinated)); then
-    output="${outputs[$index]}"
-    for stale in "$target" "$(dirname "$output")/.$(basename "$output").publish.tmp"; do
-      if [[ -e "$stale" ]]; then
-        stale_merges+=("$stale")
-      fi
-    done
+  if ((coordinated)) && [[ -e "$target" ]]; then
+    stale_merges+=("$target")
   fi
   for stale in "${stale_merges[@]}"; do
     echo "removing partial merge from an earlier run: $stale"
@@ -413,15 +427,19 @@ if ((coordinated)); then
     mkdir -p "$(dirname "${outputs[$index]}")"
     mv -T -- "${merged[$index]}" "${staged[$index]}"
   done
-  for output in "${outputs[@]}"; do
-    if [[ -e "$output" ]]; then
-      echo "output appeared while merging: $output; rerun after moving it away" >&2
+  published=()
+  for index in "${!outputs[@]}"; do
+    if ! ln -T -- "${staged[$index]}" "${outputs[$index]}"; then
+      echo "could not publish ${outputs[$index]}; nothing was published" >&2
+      for output in "${published[@]}"; do
+        rm -f -- "$output"
+      done
+      echo "the verified products are kept at: ${staged[*]}" >&2
       exit 1
     fi
+    published+=("${outputs[$index]}")
   done
-  for index in "${!outputs[@]}"; do
-    mv -T -- "${staged[$index]}" "${outputs[$index]}"
-  done
+  rm -f -- "${staged[@]}"
 fi
 for output in "${outputs[@]}"; do
   echo "merged product: $output"

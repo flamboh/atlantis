@@ -326,13 +326,18 @@ merge from an earlier run, merges with `--consume` unless `--keep-shards` is set
 
 Repeated `--dataset` (with one `--output` each, in the same order) turns on coordinated mode. Each
 shard is still one remote process: `pipeline --dataset A --dataset B ... --database-dir
-<remote-dir>/work/<A>+<B>.<first>_<last>`, followed by one snapshot per product in that directory.
+<remote-dir>/work/<A>+<B>.<first>_<last>`, followed by one snapshot per product in the sibling
+directory `<A>+<B>.<first>_<last>.snapshots`, so a snapshot name can never match another product.
 The shard's log, pid and status files use the same `<A>+<B>.<first>_<last>` name, so a failed
 pipeline fails the whole shard. Local copies are named `<dataset>.<first>_<last>.sqlite`. After
 every shard succeeds, each product is merged into `<work-dir>/<dataset>.merged.sqlite` and verified
 with the same flags a single-dataset run uses; only after all products verify are they moved to
-their outputs: each first moves to a hidden `.<output>.publish.tmp` beside its output, and only then
-are they renamed into place. A rerun deletes unpublished merges from an earlier run. The layout file lists each
+their outputs: each first moves to a hidden `.<output>.publish.tmp` beside its output, then each is
+hard-linked to its output with `ln -T`, which never replaces an existing file. If one link fails, the
+links made so far are removed, the staged products stay, and the launcher exits; a later run refuses
+to start while any `.publish.tmp` exists, so a person decides what to do with them. A rerun deletes
+unfinished merges in the work dir. Outputs that are each other's SQLite `-journal`, `-wal` or `-shm`
+paths are refused. The layout file lists each
 dataset on its own `dataset` line, so a single-dataset layout is unchanged and a rerun with a
 different dataset set or order is refused.
 

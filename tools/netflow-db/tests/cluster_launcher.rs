@@ -61,6 +61,11 @@ case "$command" in
     fi
     cat -- "$@" > "$output"
     ;;
+  verify)
+    if [ -n "${FAKE_VERIFY_CREATES:-}" ] && [ ! -e "$FAKE_VERIFY_CREATES" ]; then
+      echo intruder > "$FAKE_VERIFY_CREATES"
+    fi
+    ;;
 esac
 "#;
 
@@ -321,7 +326,7 @@ fn coordinated_run_builds_every_product_in_one_pipeline_per_shard() {
     for day in ["2025-06-01", "2025-06-02"] {
         for dataset in [FIRST, SECOND] {
             expected_maintenance.push(format!(
-                "sqlite-maintenance T/remote/work/{group}.{day}_{day}/{dataset}.sqlite T/remote/work/{group}.{day}_{day}/{dataset}.snapshot.sqlite"
+                "sqlite-maintenance T/remote/work/{group}.{day}_{day}/{dataset}.sqlite T/remote/work/{group}.{day}_{day}.snapshots/{dataset}.sqlite"
             ));
         }
     }
@@ -418,9 +423,6 @@ fn coordinated_failure_merges_nothing_and_rerun_resumes() {
 
     let stale = cluster.path(&format!("work/.{FIRST}.merged.sqlite.abc.merge.tmp"));
     fs::write(&stale, "partial").unwrap();
-    fs::create_dir_all(cluster.path("first")).unwrap();
-    let unpublished = cluster.path("first/.netflow.sqlite.publish.tmp");
-    fs::write(&unpublished, "unpublished").unwrap();
     fs::write(
         cluster.path(&format!("work/{SECOND}.merged.sqlite")),
         "unpublished",
@@ -430,7 +432,6 @@ fn coordinated_failure_merges_nothing_and_rerun_resumes() {
     let stdout = cluster.launch_ok(&as_strs(&args));
 
     assert!(!stale.exists());
-    assert!(!unpublished.exists());
     assert!(stdout.contains("removing partial merge from an earlier run"));
     assert_eq!(cluster.invocations("pipeline").len(), 2);
     assert_eq!(cluster.invocations("merge-shards").len(), 2);
@@ -473,6 +474,17 @@ fn coordinated_arguments_are_validated_before_any_host_is_contacted() {
     long_ids[5] = "b".repeat(120);
     refuse(&long_ids, "too long for shard file names");
 
+    let mut sidecar_output = args.clone();
+    sidecar_output[13] = format!("{}-wal", sidecar_output[11]);
+    refuse(&sidecar_output, "collide with a SQLite sidecar");
+
+    fs::create_dir_all(cluster.path("first")).unwrap();
+    let staged = cluster.path("first/.netflow.sqlite.publish.tmp");
+    fs::write(&staged, "verified").unwrap();
+    refuse(&args, "from an interrupted publish");
+    assert_eq!(fs::read_to_string(&staged).unwrap(), "verified");
+    fs::remove_file(&staged).unwrap();
+
     fs::create_dir_all(cluster.path("second")).unwrap();
     fs::write(cluster.path("second/netflow.sqlite"), "existing").unwrap();
     refuse(&args, "output already exists");
@@ -490,4 +502,67 @@ fn coordinated_work_dir_defaults_beside_the_first_output() {
     assert!(cluster.path("first/netflow.sqlite").is_file());
     assert!(cluster.path("second/netflow.sqlite").is_file());
     assert!(!cluster.path("first/.netflow.sqlite.publish.tmp").exists());
+}
+
+#[test]
+fn coordinated_publish_rolls_back_when_an_output_appears() {
+    let cluster = Cluster::new();
+    let args = coordinated_args(&cluster, "nodeA");
+    let second = cluster.path("second/netflow.sqlite");
+    fs::create_dir_all(cluster.path("second")).unwrap();
+    let failed = cluster.launch(
+        &as_strs(&args),
+        &[("FAKE_VERIFY_CREATES", second.to_str().unwrap())],
+    );
+
+    assert!(!failed.status.success());
+    assert!(
+        stderr(&failed).contains("nothing was published"),
+        "{}",
+        stderr(&failed)
+    );
+    assert!(!cluster.path("first/netflow.sqlite").exists());
+    assert_eq!(fs::read_to_string(&second).unwrap(), "intruder\n");
+    for staged in ["first", "second"] {
+        assert!(
+            cluster
+                .path(&format!("{staged}/.netflow.sqlite.publish.tmp"))
+                .is_file()
+        );
+    }
+
+    fs::remove_file(&second).unwrap();
+    let refused = cluster.launch(&as_strs(&args), &[]);
+    assert!(stderr(&refused).contains("from an interrupted publish"));
+}
+
+#[test]
+fn coordinated_snapshots_cannot_replace_another_product() {
+    let cluster = Cluster::new();
+    let mut args = coordinated_args(&cluster, "nodeA,nodeB");
+    args[3] = "A".into();
+    args[5] = "A.snapshot".into();
+    cluster.launch_ok(&as_strs(&args));
+
+    for (dataset, output) in [("A", "first"), ("A.snapshot", "second")] {
+        assert_eq!(
+            fs::read_to_string(cluster.path(&format!("{output}/netflow.sqlite"))).unwrap(),
+            format!("{dataset} 2025-06-01\n{dataset} 2025-06-02\n")
+        );
+    }
+    for day in ["2025-06-01", "2025-06-02"] {
+        let work = cluster.remote().join("work");
+        let shard = format!("A+A.snapshot.{day}_{day}");
+        assert!(work.join(&shard).join("A.snapshot.sqlite").is_file());
+        assert!(!work.join(format!("{shard}.snapshots")).exists());
+    }
+}
+
+#[test]
+fn single_dataset_ids_are_not_length_limited() {
+    let cluster = Cluster::new();
+    let mut args = single_args(&cluster, "nodeA", "2025-06-01", "2025-06-01");
+    args[3] = "x".repeat(201);
+    cluster.launch_ok(&as_strs(&args));
+    assert!(cluster.path("out.sqlite").is_file());
 }
