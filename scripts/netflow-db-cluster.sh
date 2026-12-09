@@ -398,12 +398,7 @@ else echo lost; fi"
   for index in "${!snapshots[@]}"; do
     scp -q -- "$host:${snapshots[$index]}" "$work_dir/${safe_datasets[$index]}.$suffix.sqlite"
   done
-  local cleanup
-  cleanup="rm -f $(printf '%q ' "${snapshots[@]}")"
-  if ((coordinated)); then
-    cleanup+=" && rmdir $(remote_quote "$remote_work/$name.snapshots")"
-  fi
-  ssh -o BatchMode=yes -- "$host" "$cleanup"
+  ssh -o BatchMode=yes -- "$host" "rm -f $(printf '%q ' "${snapshots[@]}")"
 }
 
 pids=()

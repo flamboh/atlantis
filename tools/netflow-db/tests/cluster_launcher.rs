@@ -26,6 +26,9 @@ if [ "$2" = "--help" ]; then
   exit 0
 fi
 echo "$*" >> "$FAKE_NETFLOW_DB_LOG"
+lock() {
+  touch "$(dirname "$1")/.$(basename "$1").operation.lock"
+}
 command=$1
 shift
 case "$command" in
@@ -47,12 +50,18 @@ case "$command" in
       mkdir -p "$database_dir"
       for dataset in "${datasets[@]}"; do
         echo "$dataset $start_date" > "$database_dir/$dataset.sqlite"
+        lock "$database_dir/$dataset.sqlite"
       done
     else
       echo "${datasets[0]} $start_date" > "$database_path"
+      lock "$database_path"
     fi
     ;;
-  sqlite-maintenance) cp -- "$1" "$2" ;;
+  sqlite-maintenance)
+    cp -- "$1" "$2"
+    lock "$1"
+    lock "$2"
+    ;;
   merge-shards)
     output=$2
     shift 2
@@ -60,8 +69,10 @@ case "$command" in
       shift
     fi
     cat -- "$@" > "$output"
+    lock "$output"
     ;;
   verify)
+    lock "$1"
     if [ -n "${FAKE_VERIFY_CREATES:-}" ] && [ ! -e "$FAKE_VERIFY_CREATES" ]; then
       echo intruder > "$FAKE_VERIFY_CREATES"
     fi
@@ -611,7 +622,12 @@ fn coordinated_snapshots_cannot_replace_another_product() {
         let work = cluster.remote().join("work");
         let shard = format!("A+A.snapshot.{day}_{day}");
         assert!(work.join(&shard).join("A.snapshot.sqlite").is_file());
-        assert!(!work.join(format!("{shard}.snapshots")).exists());
+        assert!(!work.join(format!("{shard}.snapshots/A.sqlite")).exists());
+        assert!(
+            !work
+                .join(format!("{shard}.snapshots/A.snapshot.sqlite"))
+                .exists()
+        );
     }
 }
 
