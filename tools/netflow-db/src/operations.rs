@@ -177,20 +177,19 @@ pub fn verify_web_routes(
             .chain([(name, value)])
             .collect::<Vec<_>>()
     };
-    assert_nonempty(
-        request_json(
+    assert_result_has_data(
+        &request_json(
             &client,
             &base,
             "/api/netflow/stats",
             &query_with("groupBy", "hour"),
         )?,
-        "result",
         "/api/netflow/stats",
     )?;
     for route in ["/api/ip/stats", "/api/protocol/stats"] {
-        assert_nonempty(
-            request_json(&client, &base, route, &query_with("granularity", "1h"))?,
-            "buckets",
+        assert_timeline_has_data(
+            &request_json(&client, &base, route, &query_with("granularity", "1h"))?,
+            source_id,
             route,
         )?;
     }
@@ -198,45 +197,48 @@ pub fn verify_web_routes(
         "/api/netflow/structure-stats",
         "/api/netflow/spectrum-stats",
     ] {
-        assert_nonempty(
-            request_json(&client, &base, route, &query_with("granularity", "5m"))?,
-            "buckets",
+        assert_timeline_has_data(
+            &request_json(&client, &base, route, &query_with("granularity", "5m"))?,
+            source_id,
             route,
         )?;
         let ipv6 = common
             .into_iter()
             .chain([("granularity", "5m"), ("ipVersion", "6")])
             .collect::<Vec<_>>();
-        assert_no_error(request_json(&client, &base, route, &ipv6)?, route)?;
+        assert_no_error(&request_json(&client, &base, route, &ipv6)?, route)?;
     }
     let slug = jiff::Timestamp::new(window.detail_bucket, 0)
         .and_then(|timestamp| timestamp.in_tz("America/Los_Angeles"))
         .map_err(|error| OperationsError::Invalid(error.to_string()))?
         .strftime("%Y%m%d%H%M")
         .to_string();
-    assert_nonempty(
-        request_json(
-            &client,
-            &base,
-            &format!("/api/netflow/files/{slug}/details"),
-            &[("dataset", dataset)],
-        )?,
-        "routers",
-        "/api/netflow/files/[slug]/details",
+    let details_route = "/api/netflow/files/[slug]/details";
+    let details = request_json(
+        &client,
+        &base,
+        &format!("/api/netflow/files/{slug}/details"),
+        &[("dataset", dataset)],
     )?;
+    assert_no_error(&details, details_route)?;
+    if nonempty_array(&details, "routers").is_none() {
+        return Err(OperationsError::Invalid(format!(
+            "{details_route} returned empty routers"
+        )));
+    }
     assert_no_error(
-        request_json(
+        &request_json(
             &client,
             &base,
             &format!("/api/netflow/files/{slug}/details"),
             &[("dataset", dataset), ("ipVersion", "6")],
         )?,
-        "/api/netflow/files/[slug]/details",
+        details_route,
     )?;
     Ok(())
 }
 
-fn assert_no_error(payload: Value, route: &str) -> Result<(), OperationsError> {
+fn assert_no_error(payload: &Value, route: &str) -> Result<(), OperationsError> {
     match payload.get("error") {
         Some(error) => Err(OperationsError::Invalid(format!(
             "{route} returned error: {error}"
@@ -259,22 +261,63 @@ fn request_json(
         .json()?)
 }
 
-fn assert_nonempty(payload: Value, key: &str, route: &str) -> Result<(), OperationsError> {
-    if let Some(error) = payload.get("error") {
-        return Err(OperationsError::Invalid(format!(
-            "{route} returned error: {error}"
-        )));
-    }
-    if payload
+fn nonempty_array<'a>(payload: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
+    payload
         .get(key)
         .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty)
+        .filter(|items| !items.is_empty())
+}
+
+fn assert_buckets_have_data(
+    buckets: Option<&Vec<Value>>,
+    route: &str,
+    what: &str,
+) -> Result<(), OperationsError> {
+    let buckets = buckets.ok_or_else(|| {
+        OperationsError::Invalid(format!("{route} returned no buckets for {what}"))
+    })?;
+    if buckets
+        .iter()
+        .all(|bucket| bucket.get("data").is_none_or(Value::is_null))
     {
         return Err(OperationsError::Invalid(format!(
-            "{route} returned empty {key}"
+            "{route} returned only buckets without data for {what}"
         )));
     }
     Ok(())
+}
+
+fn assert_result_has_data(payload: &Value, route: &str) -> Result<(), OperationsError> {
+    assert_no_error(payload, route)?;
+    assert_buckets_have_data(
+        nonempty_array(payload, "result"),
+        route,
+        "the selected routers",
+    )
+}
+
+fn assert_timeline_has_data(
+    payload: &Value,
+    source_id: &str,
+    route: &str,
+) -> Result<(), OperationsError> {
+    assert_no_error(payload, route)?;
+    let timeline = payload
+        .get("timelines")
+        .and_then(Value::as_array)
+        .and_then(|timelines| {
+            timelines
+                .iter()
+                .find(|timeline| timeline.get("router").and_then(Value::as_str) == Some(source_id))
+        })
+        .ok_or_else(|| {
+            OperationsError::Invalid(format!("{route} returned no timeline for {source_id:?}"))
+        })?;
+    assert_buckets_have_data(
+        nonempty_array(timeline, "buckets"),
+        route,
+        &format!("{source_id:?}"),
+    )
 }
 
 #[cfg(test)]
@@ -284,6 +327,56 @@ mod tests {
     #[test]
     fn asset_kind_is_explicit() {
         assert_ne!(UgrAssetKind::Csv, UgrAssetKind::Nfcapd);
+    }
+
+    fn bucket(data: Value) -> Value {
+        serde_json::json!({
+            "bucketStart": 0,
+            "bucketEnd": 3_600,
+            "coverage": { "state": "complete", "observedUnits": 12, "expectedUnits": 12 },
+            "data": data
+        })
+    }
+
+    #[test]
+    fn timeline_check_reads_requested_router() {
+        let payload = serde_json::json!({
+            "timelines": [
+                { "router": "other", "buckets": [bucket(serde_json::json!({ "flows": 1 }))] },
+                { "router": "cc_ir1_gw", "buckets": [bucket(serde_json::json!({ "flows": 2 }))] }
+            ]
+        });
+        assert!(assert_timeline_has_data(&payload, "cc_ir1_gw", "/api/ip/stats").is_ok());
+        assert!(assert_timeline_has_data(&payload, "oh_ir1_gw", "/api/ip/stats").is_err());
+    }
+
+    #[test]
+    fn timeline_check_rejects_buckets_without_data() {
+        let payload = serde_json::json!({
+            "timelines": [{ "router": "cc_ir1_gw", "buckets": [bucket(Value::Null)] }]
+        });
+        let error = assert_timeline_has_data(&payload, "cc_ir1_gw", "/api/ip/stats")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("without data"), "{error}");
+        let empty = serde_json::json!({ "timelines": [{ "router": "cc_ir1_gw", "buckets": [] }] });
+        assert!(assert_timeline_has_data(&empty, "cc_ir1_gw", "/api/ip/stats").is_err());
+    }
+
+    #[test]
+    fn top_level_buckets_are_not_accepted() {
+        let payload = serde_json::json!({ "buckets": [bucket(serde_json::json!({ "flows": 1 }))] });
+        assert!(assert_timeline_has_data(&payload, "cc_ir1_gw", "/api/ip/stats").is_err());
+    }
+
+    #[test]
+    fn result_check_requires_data() {
+        let with_data = serde_json::json!({ "result": [bucket(Value::Null), bucket(serde_json::json!({ "flows": 1 }))] });
+        assert!(assert_result_has_data(&with_data, "/api/netflow/stats").is_ok());
+        let without_data = serde_json::json!({ "result": [bucket(Value::Null)] });
+        assert!(assert_result_has_data(&without_data, "/api/netflow/stats").is_err());
+        let failed = serde_json::json!({ "error": "Database query failed" });
+        assert!(assert_result_has_data(&failed, "/api/netflow/stats").is_err());
     }
 
     #[test]
